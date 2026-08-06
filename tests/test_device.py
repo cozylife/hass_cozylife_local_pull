@@ -163,6 +163,7 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
                 "manufacturer": "CozyLife",
                 "model": "Test Socket",
                 "name": "Test Socket 1234",
+                "serial_number": "device-1234",
             },
         )
 
@@ -215,10 +216,10 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
             CozyLifeMotorCountdown(device),
         )
         expected_identities = (
-            ("device-1234", "Test Socket 1234"),
-            ("device-1234", "Test Socket 1234"),
+            ("device-1234_light", "Test Socket 1234"),
+            ("device-1234_switch", "Test Socket 1234"),
             ("device-1234_countdown_1", "Test Socket 1234 Countdown 1"),
-            ("device-1234", "Test Socket 1234"),
+            ("device-1234_motor_switch", "Test Socket 1234"),
             ("device-1234_countdown", "Test Socket 1234 Countdown"),
         )
 

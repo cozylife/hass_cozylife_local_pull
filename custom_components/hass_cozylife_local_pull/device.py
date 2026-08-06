@@ -34,6 +34,7 @@ class CozyLifeDevice:
             manufacturer="CozyLife",
             model=client.device_model_name,
             name=f"{client.device_model_name} {client.device_id[-4:]}",
+            serial_number=client.device_id,
         )
 
     @property
