@@ -224,7 +224,7 @@ class EntityAvailabilityTest(unittest.IsolatedAsyncioTestCase):
         entity.update()
 
         self.assertTrue(entity.is_on)
-        self.assertEqual(entity.brightness, 100)
+        self.assertEqual(entity.brightness, 101)
         self.assertEqual(entity.hs_color, (120, 50))
         self.assertEqual(client.query_count, 1)
 
@@ -364,7 +364,7 @@ class EntityAvailabilityTest(unittest.IsolatedAsyncioTestCase):
                 CozyLifeLight,
                 {"1": 0, "4": 0},
                 {"1": 255, "4": 400},
-                100,
+                101,
             ),
         )
 

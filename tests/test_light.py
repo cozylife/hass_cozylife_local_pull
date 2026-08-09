@@ -333,7 +333,7 @@ class LightColorModeTest(unittest.IsolatedAsyncioTestCase):
             await entity.async_turn_on(**{light.ATTR_HS_COLOR: (240, 75)})
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
         self.assertEqual(
-            client.last_payload, {"1": 255, "2": 0, "5": 240, "6": 750}
+            client.last_payload, {"1": 1, "2": 0, "5": 240, "6": 750}
         )
         self.assertEqual(entity.hs_color, (240, 75))
 
@@ -447,7 +447,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
 
         self.assertFalse(entity.is_on)
-        self.assertEqual(entity.brightness, 50)
+        self.assertEqual(entity.brightness, 49)
         self.assertEqual(entity.hs_color, (240, 75))
         self.assertIsNone(entity.color_temp_kelvin)
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
@@ -473,7 +473,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(client.query_count, 1)
         self.assertTrue(entity.is_on)
-        self.assertEqual(entity.brightness, 100)
+        self.assertEqual(entity.brightness, 101)
         write_state.assert_not_called()
 
     async def test_combined_white_and_color_report_uses_hs_mode(self) -> None:
@@ -649,7 +649,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
             client.report({"4": 200})
 
         self.assertFalse(entity.available)
-        self.assertEqual(entity.brightness, 50)
+        self.assertEqual(entity.brightness, 49)
         write_state.assert_called_once_with()
 
     async def test_partial_report_does_not_reuse_stale_switch_state(self) -> None:
@@ -694,7 +694,7 @@ class LightPollingConcurrencyTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
 
         self.assertFalse(entity.is_on)
-        self.assertEqual(entity.brightness, 50)
+        self.assertEqual(entity.brightness, 49)
         write_state.assert_called_once_with()
 
     async def test_async_control_applies_state_on_event_loop(self) -> None:
@@ -767,7 +767,7 @@ class LightPollingConcurrencyTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(entity.available)
         self.assertTrue(entity.is_on)
-        self.assertEqual(entity.brightness, 100)
+        self.assertEqual(entity.brightness, 101)
 
     async def test_partial_query_preserves_unreported_light_properties(
         self,
@@ -795,9 +795,53 @@ class LightPollingConcurrencyTest(unittest.IsolatedAsyncioTestCase):
 
                     expected_state = initial_state.copy()
                     self.assertEqual(entity._state, expected_state)
-                    self.assertEqual(entity.brightness, 100)
+                    self.assertEqual(entity.brightness, 101)
                 finally:
                     await entity.async_will_remove_from_hass()
+
+
+class LightBrightnessMappingTest(unittest.IsolatedAsyncioTestCase):
+    """Verify brightness values use the CozyLife protocol range."""
+
+    async def test_home_assistant_brightness_maps_to_device_range(self) -> None:
+        """Home Assistant brightness values map from 1..255 to 10..1000."""
+        light = importlib.import_module(
+            "custom_components.hass_cozylife_local_pull.light"
+        )
+
+        for brightness, device_brightness in ((1, 13), (128, 506), (255, 1000)):
+            with self.subTest(brightness=brightness):
+                client = FakeTcpClient([1, 4], {"1": 0, "4": 10})
+                entity = light.CozyLifeLight(client)
+                entity.hass = FakeHomeAssistant(asyncio.get_running_loop())
+
+                await entity.async_turn_on(
+                    **{light.ATTR_BRIGHTNESS: brightness}
+                )
+
+                self.assertEqual(
+                    client.last_payload,
+                    {"1": 1, "4": device_brightness},
+                )
+
+    def test_device_brightness_maps_to_home_assistant_range(self) -> None:
+        """Device brightness values map from 10..1000 to 1..255."""
+        light = importlib.import_module(
+            "custom_components.hass_cozylife_local_pull.light"
+        )
+
+        for device_brightness, brightness in ((10, 1), (400, 101), (1000, 255)):
+            with self.subTest(device_brightness=device_brightness):
+                entity = light.CozyLifeLight(
+                    FakeTcpClient(
+                        [1, 4],
+                        {"1": 1, "4": device_brightness},
+                    )
+                )
+
+                entity.update()
+
+                self.assertEqual(entity.brightness, brightness)
 
 
 class LightWorkModeTest(unittest.IsolatedAsyncioTestCase):
@@ -814,7 +858,7 @@ class LightWorkModeTest(unittest.IsolatedAsyncioTestCase):
 
         await entity.async_turn_on()
 
-        self.assertEqual(client.last_payload, {"1": 255})
+        self.assertEqual(client.last_payload, {"1": 1})
 
     async def test_brightness_control_sets_supported_work_mode(self) -> None:
         """A brightness command selects static mode when DPID 2 is supported."""
@@ -828,7 +872,7 @@ class LightWorkModeTest(unittest.IsolatedAsyncioTestCase):
         await entity.async_turn_on(**{light.ATTR_BRIGHTNESS: 128})
 
         self.assertEqual(
-            client.last_payload, {"1": 255, "2": 0, "4": 512}
+            client.last_payload, {"1": 1, "2": 0, "4": 506}
         )
 
     async def test_static_control_omits_unsupported_work_mode(self) -> None:
@@ -842,7 +886,7 @@ class LightWorkModeTest(unittest.IsolatedAsyncioTestCase):
 
         await entity.async_turn_on(**{light.ATTR_BRIGHTNESS: 128})
 
-        self.assertEqual(client.last_payload, {"1": 255, "4": 512})
+        self.assertEqual(client.last_payload, {"1": 1, "4": 506})
 
 
 class LightColorTemperatureTest(unittest.IsolatedAsyncioTestCase):
@@ -877,7 +921,7 @@ class LightColorTemperatureTest(unittest.IsolatedAsyncioTestCase):
                 **{light.ATTR_COLOR_TEMP_KELVIN: 4000}
             )
 
-        self.assertEqual(client.last_payload, {"1": 255, "2": 0, "3": 500})
+        self.assertEqual(client.last_payload, {"1": 1, "2": 0, "3": 500})
         self.assertEqual(entity.color_temp_kelvin, 4000)
 
     async def test_kelvin_control_rounds_device_value_to_integer(self) -> None:
@@ -893,7 +937,7 @@ class LightColorTemperatureTest(unittest.IsolatedAsyncioTestCase):
 
         await entity.async_turn_on(**{light.ATTR_COLOR_TEMP_KELVIN: 3000})
 
-        self.assertEqual(client.last_payload, {"1": 255, "2": 0, "3": 334})
+        self.assertEqual(client.last_payload, {"1": 1, "2": 0, "3": 334})
         self.assertIsInstance(client.last_payload["3"], int)
 
     def test_invalid_device_temperature_is_reported_as_unknown(self) -> None:

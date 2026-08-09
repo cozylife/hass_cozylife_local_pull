@@ -42,6 +42,7 @@ import logging
 
 _LOGGER = logging.getLogger(__name__)
 _LOGGER.info(__name__)
+_DEVICE_BRIGHTNESS_RANGE: Final = (10, 1000)
 
 
 async def async_setup_entry(
@@ -161,7 +162,10 @@ class CozyLifeLight(LightEntity):
 
         self._attr_brightness = None
         if BRIGHT in self._state:
-            self._attr_brightness = int(self._state[BRIGHT] / 4)
+            self._attr_brightness = color_util.value_to_brightness(
+                _DEVICE_BRIGHTNESS_RANGE,
+                self._state[BRIGHT],
+            )
 
         has_hs_color = (
             ColorMode.HS in self._attr_supported_color_modes
@@ -321,7 +325,7 @@ class CozyLifeLight(LightEntity):
         effect = kwargs.get(ATTR_EFFECT)
         _LOGGER.info(f'turn_on.kwargs={kwargs}')
         
-        payload = {'1': 255}
+        payload = {SWITCH: 1}
         static_control_requested = any(
             value is not None
             for value in (brightness, color_temp_kelvin, hs_color)
@@ -330,7 +334,12 @@ class CozyLifeLight(LightEntity):
         if 2 in self._device.dpid and static_control_requested:
             payload['2'] = 0
         if brightness is not None:
-            payload['4'] = brightness * 4
+            payload[BRIGHT] = round(
+                color_util.brightness_to_value(
+                    _DEVICE_BRIGHTNESS_RANGE,
+                    brightness,
+                )
+            )
         
         if hs_color is not None:
             payload['5'] = int(hs_color[0])
