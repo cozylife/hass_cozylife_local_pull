@@ -73,7 +73,7 @@ def _fetch_pid_list(lang: str) -> list | None:
     :return:
     """
     try:
-        res = requests.get(f'http://{API_DOMAIN}/api/v2/device_product/model', {
+        res = requests.get(f'https://{API_DOMAIN}/api/v2/device_product/model', {
             'lang': lang
         }, timeout=3)
     except requests.RequestException:

@@ -71,6 +71,24 @@ class ProductMetadataTest(unittest.TestCase):
 
         request.assert_called_once()
 
+    def test_metadata_request_uses_https(self) -> None:
+        """Product metadata is retrieved through an encrypted connection."""
+        response = Mock(
+            status_code=200,
+            content=json.dumps({"ret": "1", "info": {"list": []}}).encode(),
+        )
+
+        with patch.object(
+            utils.requests, "get", return_value=response
+        ) as request:
+            self.assertEqual(utils.get_pid_list("zh"), [])
+
+        request.assert_called_once_with(
+            f"https://{utils.API_DOMAIN}/api/v2/device_product/model",
+            {"lang": "zh"},
+            timeout=3,
+        )
+
     def test_invalid_nested_metadata_is_not_cached(self) -> None:
         """Malformed categories and models cannot poison the shared cache."""
         invalid_lists = [
