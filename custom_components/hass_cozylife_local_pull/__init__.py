@@ -89,19 +89,20 @@ def _register_ready_device(state: dict, client: tcp_client) -> None:
         replaced_client = existing_device.replace_client(client)
         if replaced_client is None:
             return
+
+        with state['lock']:
+            if replaced_client in state['tcp_client']:
+                client_index = state['tcp_client'].index(replaced_client)
+                state['tcp_client'].pop(client_index)
+                replaced_ip = state['ip'].pop(client_index)
+                state['known_ips'].discard(replaced_ip)
+
         try:
             replaced_client.close()
         except Exception:
             _LOGGER.exception(
                 'Failed to close replaced client for %s', client.device_id
             )
-            return
-
-        with state['lock']:
-            if replaced_client in state['tcp_client']:
-                client_index = state['tcp_client'].index(replaced_client)
-                state['tcp_client'].pop(client_index)
-                state['ip'].pop(client_index)
         return
 
     for callback in callbacks:

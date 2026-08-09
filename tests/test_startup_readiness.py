@@ -240,7 +240,7 @@ class DeviceRegistrationTest(unittest.TestCase):
         self.assertEqual(runtime["ip"], [second_client.ip])
         self.assertEqual(
             runtime["known_ips"],
-            {first_client.ip, second_client.ip},
+            {second_client.ip},
         )
         self.assertTrue(first_client.closed)
         self.assertFalse(second_client.closed)
@@ -256,6 +256,75 @@ class DeviceRegistrationTest(unittest.TestCase):
         self.assertEqual(
             received_reports,
             [({"1": 255}, 1700000000002)],
+        )
+
+    def test_replaced_transport_close_failure_still_cleans_runtime(self) -> None:
+        """A close failure cannot retain the replaced transport or its address."""
+        runtime = make_runtime()
+        first_client = DelayedTransport(
+            device_type_code=SWITCH_TYPE_CODE,
+            device_id="same-device",
+        )
+        second_client = DelayedTransport(
+            ip="192.0.2.20",
+            device_type_code=SWITCH_TYPE_CODE,
+            device_id="same-device",
+        )
+
+        with patch.object(
+            integration,
+            "tcp_client",
+            side_effect=[first_client, second_client],
+        ), patch.object(
+            first_client,
+            "close",
+            side_effect=RuntimeError("Injected close failure"),
+        ):
+            integration._add_new_clients(runtime, [first_client.ip], "en")
+            with self.assertLogs(integration.__name__, level="ERROR"):
+                integration._add_new_clients(runtime, [second_client.ip], "en")
+
+        self.assertEqual(runtime["tcp_client"], [second_client])
+        self.assertEqual(runtime["ip"], [second_client.ip])
+        self.assertEqual(runtime["known_ips"], {second_client.ip})
+
+    def test_replaced_transport_address_can_register_another_device(self) -> None:
+        """Removing a replaced address allows later discovery to reuse it."""
+        runtime = make_runtime()
+        first_client = DelayedTransport(
+            device_type_code=SWITCH_TYPE_CODE,
+            device_id="same-device",
+        )
+        second_client = DelayedTransport(
+            ip="192.0.2.20",
+            device_type_code=SWITCH_TYPE_CODE,
+            device_id="same-device",
+        )
+        third_client = DelayedTransport(
+            ip=first_client.ip,
+            device_type_code=SWITCH_TYPE_CODE,
+            device_id="another-device",
+        )
+
+        with patch.object(
+            integration,
+            "tcp_client",
+            side_effect=[first_client, second_client, third_client],
+        ) as create_client:
+            integration._add_new_clients(runtime, [first_client.ip], "en")
+            integration._add_new_clients(runtime, [second_client.ip], "en")
+            integration._add_new_clients(runtime, [third_client.ip], "en")
+
+        self.assertEqual(create_client.call_count, 3)
+        self.assertEqual(runtime["tcp_client"], [second_client, third_client])
+        self.assertEqual(runtime["ip"], [second_client.ip, third_client.ip])
+        self.assertEqual(
+            runtime["known_ips"],
+            {second_client.ip, third_client.ip},
+        )
+        self.assertEqual(
+            set(runtime["devices"]),
+            {"same-device", "another-device"},
         )
 
     def test_callback_failure_does_not_hide_device_from_other_platforms(self) -> None:
