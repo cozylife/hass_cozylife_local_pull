@@ -59,7 +59,7 @@ class CozyLifeSwitch(SwitchEntity):
     _turn_on_value = 255
     
     def __init__(self, device: CozyLifeDevice) -> None:
-        """Initialize the sensor."""
+        """Keep the registered switch identity for both switches and motors."""
         _LOGGER.info('__init__')
         self._device = device
         self._attr_device_info = device.device_info
@@ -68,7 +68,7 @@ class CozyLifeSwitch(SwitchEntity):
         self._state_updates_active = False
         self._initial_query_complete = False
         self._remove_state_callback: Callable[[], None] | None = None
-        self._unique_id = f"{device.device_id}_switch"
+        self._unique_id = device.device_id
         self._name = device.device_model_name + ' ' + device.device_id[-4:]
 
     def _refresh_state(self) -> None:

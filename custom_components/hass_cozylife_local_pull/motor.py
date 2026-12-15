@@ -13,11 +13,6 @@ class CozyLifeMotorSwitch(CozyLifeSwitch):
 
     _turn_on_value = 1
 
-    def __init__(self, device: CozyLifeDevice) -> None:
-        """Use a motor-specific unique_id suffix to avoid switch collision."""
-        super().__init__(device)
-        self._unique_id = f"{device.device_id}_motor_switch"
-
 
 class CozyLifeMotorCountdown(CozyLifeCountdown):
     """Represent a motor's DPID 6 local countdown."""

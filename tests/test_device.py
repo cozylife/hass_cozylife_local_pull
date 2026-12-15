@@ -206,7 +206,7 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
         self.assertEqual(runtime["tcp_client"], [client])
 
     def test_all_entity_variants_belong_to_the_runtime_device(self) -> None:
-        """Every entity variant exposes the same Home Assistant device info."""
+        """Keep existing registry identities and group entities by physical device."""
         device = CozyLifeDevice(RecordingClient())
         entities = (
             CozyLifeLight(device),
@@ -216,10 +216,10 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
             CozyLifeMotorCountdown(device),
         )
         expected_identities = (
-            ("device-1234_light", "Test Socket 1234"),
-            ("device-1234_switch", "Test Socket 1234"),
+            ("device-1234", "Test Socket 1234"),
+            ("device-1234", "Test Socket 1234"),
             ("device-1234_countdown_1", "Test Socket 1234 Countdown 1"),
-            ("device-1234_motor_switch", "Test Socket 1234"),
+            ("device-1234", "Test Socket 1234"),
             ("device-1234_countdown", "Test Socket 1234 Countdown"),
         )
 

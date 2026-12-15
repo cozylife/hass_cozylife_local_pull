@@ -77,7 +77,7 @@ class CozyLifeLight(LightEntity):
     # _attr_hs_color = (float, float)
     
     def __init__(self, device: CozyLifeDevice) -> None:
-        """Initialize color capabilities independently for this light."""
+        """Keep the registered light identity and initialize its color capabilities."""
         _LOGGER.info('__init__')
         self._device = device
         self._attr_device_info = device.device_info
@@ -86,7 +86,7 @@ class CozyLifeLight(LightEntity):
         self._state_updates_active = False
         self._initial_query_complete = False
         self._remove_state_callback: Callable[[], None] | None = None
-        self._unique_id = f"{device.device_id}_light"
+        self._unique_id = device.device_id
         self._name = device.device_model_name + ' ' + device.device_id[-4:]
         self._attr_supported_color_modes = set()
         
