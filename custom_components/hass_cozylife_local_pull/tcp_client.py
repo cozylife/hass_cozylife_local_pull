@@ -567,6 +567,7 @@ class tcp_client(object):
     def _device_info(self) -> bool:
         """Request device information and report whether the handshake is valid."""
         resp_json = None
+        pending_states: list[dict] = []
         with self._io_lock:
             response_deadline = time.monotonic() + RESPONSE_TIMEOUT_SECONDS
             try:
@@ -580,7 +581,9 @@ class tcp_client(object):
                         type(response_command) is int
                         and response_command in STATE_COMMANDS
                     ):
-                        self._queue_state_response(response)
+                        # Queue only after validation to keep another device's
+                        # timestamp from suppressing this device's updates.
+                        pending_states.append(response)
                         continue
                     response_sequence_number = self._parse_sequence_number(
                         response.get('sn')
@@ -597,7 +600,6 @@ class tcp_client(object):
                     except OSError:
                         pass
 
-        self._drain_state_reports()
         if resp_json is None:
             return False
         
@@ -618,6 +620,15 @@ class tcp_client(object):
         device_id = message.get('did')
         if not isinstance(device_id, str) or not device_id:
             _LOGGER.info('_device_info.recv.error2')
+            return False
+
+        # A reused address must not redirect existing entities to another device.
+        if self._ready and self._device_id != device_id:
+            _LOGGER.warning(
+                'Device identity mismatch: expected=%s, received=%s',
+                self._device_id,
+                device_id,
+            )
             return False
 
         product_id = message.get('pid')
@@ -652,6 +663,10 @@ class tcp_client(object):
         self._icon = product_metadata['i']
         self._device_model_name = product_metadata['n']
         self._dpid = product_metadata['dpid']
+
+        for response in pending_states:
+            self._queue_state_response(response)
+        self._drain_state_reports()
         
         # _LOGGER.info(pid_list)
         _LOGGER.info(self._device_id)

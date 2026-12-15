@@ -1150,7 +1150,9 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
                 client._dpid,
             )
             client._connect = CandidateSocket(
-                _valid_device_information_response(
+                b'{"cmd":2,"res":0,"sn":"1700000000001","msg":{"data":{"1":1}}}\r\n'
+                b'{"cmd":3,"res":0,"sn":"1700000000002","msg":{"data":{"1":0}}}\r\n'
+                + _valid_device_information_response(
                     "1001",
                     did="replacement-device",
                     pid="unknown-product",
@@ -1159,6 +1161,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
 
             self.assertFalse(client._device_info())
 
+        self.assertIsNone(client.last_state_sequence_number)
         self.assertEqual(
             (
                 client._device_id,
@@ -1351,6 +1354,52 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         self.assertIs(client._connect, valid_socket)
         stop_event.wait.assert_called_once_with(60)
         sleep.assert_not_called()
+
+    def test_reconnect_rejects_another_device_at_the_same_address(self) -> None:
+        """Only the original device may resume an established connection."""
+        original = CandidateSocket(
+            _valid_device_information_response("1700000000000")
+        )
+        other = CandidateSocket(
+            b'{"cmd":10,"sn":"1700000000002","msg":{"data":{"1":1}}}\r\n'
+            + _valid_device_information_response("1700000000002", did="other-device")
+        )
+        # Equal timestamps merge in receive order, even after a newer foreign report.
+        restored = CandidateSocket(
+            b'{"cmd":2,"res":0,"sn":"1700000000001","msg":{"data":{"1":1,"4":25}}}\r\n'
+            b'{"cmd":3,"res":0,"sn":"1700000000001","msg":{"data":{"1":0,"2":1}}}\r\n'
+            b'{"cmd":10,"sn":"1700000000001","msg":{"data":{"2":0}}}\r\n'
+            + _valid_device_information_response("1700000000003")
+        )
+        received = []
+
+        with patch(
+            "custom_components.hass_cozylife_local_pull.tcp_client.threading.Thread",
+            ImmediateThread,
+        ), patch(
+            "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
+            side_effect=[original, other, restored],
+        ), patch(
+            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
+            return_value=VALID_PID_LIST,
+        ), patch(
+            "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
+            return_value="1700000000000",
+        ):
+            client = tcp_client("192.0.2.1")
+            self.assertEqual(client.device_id, "device-1234")
+            client.add_state_callback(lambda state, sn: received.append((state, sn)))
+            with patch.object(
+                client._stop_event, "wait", side_effect=[False, True]
+            ) as wait:
+                # The first socket closes when the query tries to read its reply.
+                self.assertEqual(client.query(), {})
+
+        self.assertTrue(other.closed)
+        wait.assert_called_once_with(60)
+        self.assertEqual(client.device_id, "device-1234")
+        self.assertEqual(received, [({"1": 0, "2": 0, "4": 25}, 1700000000001)])
+        self.assertEqual(client.last_state_sequence_number, 1700000000001)
 
     def test_ready_callback_runs_once_after_handshake_outside_lock(self) -> None:
         """A successful handshake publishes readiness once without holding I/O."""
