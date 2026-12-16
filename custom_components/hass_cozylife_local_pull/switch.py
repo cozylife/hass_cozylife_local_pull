@@ -1,30 +1,20 @@
-"""Platform for sensor integration."""
+"""Expose CozyLife main switches, individual channels and motor switches."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from homeassistant.components.sensor import SensorEntity
+import logging
+from typing import Any
+
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from typing import Any, Final, Literal, TypedDict, final
-from .const import (
-    MOTOR_TYPE_CODE,
-    SWITCH_TYPE_CODE,
-    LIGHT_TYPE_CODE,
-    LIGHT_DPID,
-    SWITCH,
-    WORK_MODE,
-    TEMP,
-    BRIGHT,
-    HUE,
-    SAT,
-)
-from .device import CozyLifeDevice
-from .tcp_client import DeviceCommandRejectedError
-import logging
+
 from . import register_device_callback
+from .const import MOTOR_TYPE_CODE, SWITCH_TYPE_CODE, SWITCH
+from .device import CozyLifeDevice, is_switch_bitmap
+from .tcp_client import DeviceCommandRejectedError
 
 _LOGGER = logging.getLogger(__name__)
 _LOGGER.info('switch')
@@ -39,16 +29,24 @@ async def async_setup_entry(
     from .motor import CozyLifeMotorSwitch
 
     def add_device(device: CozyLifeDevice) -> None:
-        entity = None
+        """Keep the original main switch even when no channels are declared."""
         if SWITCH_TYPE_CODE == device.device_type_code:
-            entity = CozyLifeSwitch(device)
+            mask = device.switch_mask
+            active: list[CozyLifeSwitch] = []
+            entities = [CozyLifeSwitch(device, active_switches=active)]
+            entities.extend(
+                CozyLifeSwitch(device, channel=bit + 1, active_switches=active)
+                for bit in range(mask.bit_length())
+                if mask & (1 << bit)
+            )
         elif (
             MOTOR_TYPE_CODE == device.device_type_code
             and int(SWITCH) in device.dpid
         ):
-            entity = CozyLifeMotorSwitch(device)
-        if entity is not None:
-            hass.loop.call_soon_threadsafe(async_add_entities, [entity])
+            entities = [CozyLifeMotorSwitch(device)]
+        else:
+            return
+        hass.loop.call_soon_threadsafe(async_add_entities, entities)
 
     register_device_callback(entry.runtime_data, add_device)
 
@@ -58,49 +56,64 @@ class CozyLifeSwitch(SwitchEntity):
     _attr_is_on = True
     _turn_on_value = 255
     
-    def __init__(self, device: CozyLifeDevice) -> None:
+    def __init__(
+        self,
+        device: CozyLifeDevice,
+        channel: int | None = None,
+        *,
+        active_switches: list[CozyLifeSwitch] | None = None,
+    ) -> None:
         """Keep the registered switch identity for both switches and motors."""
         _LOGGER.info('__init__')
         self._device = device
+        self._channel = channel
+        self._active_switches = active_switches if active_switches is not None else []
+        self._attr_should_poll = channel is None
         self._attr_device_info = device.device_info
-        self._state: dict[str, int] = {}
+        self._switch_value: int | None = None
+        self._switch_report_count = 0
         self._attr_available = False
         self._state_updates_active = False
         self._initial_query_complete = False
         self._remove_state_callback: Callable[[], None] | None = None
         self._unique_id = device.device_id
         self._name = device.device_model_name + ' ' + device.device_id[-4:]
+        if channel is not None:
+            self._unique_id += f"_switch_{channel}"
+            self._name += f" Switch {channel}"
 
-    def _refresh_state(self) -> None:
-        """Refresh state, marking the switch unavailable without switch data."""
-        self._apply_polled_state(self._device.query())
-
-    def _apply_polled_state(self, state: dict[str, int]) -> None:
-        """Apply one complete query result to the switch entity."""
-        if SWITCH not in state:
-            self._attr_available = False
+    def _apply_switch_value(self, value: int | None) -> None:
+        """Keep the last on/off state when the device becomes unavailable."""
+        if not is_switch_bitmap(value) and self._device.switch_mask:
+            value = None
+        self._switch_value = value
+        self._attr_available = value is not None
+        if value is None:
             return
+        if self._channel is None:
+            self._attr_is_on = value != 0
+        else:
+            self._attr_is_on = bool(value & (1 << (self._channel - 1)))
 
-        self._state = state
-        self._attr_available = True
-        self._attr_is_on = 0 != self._state[SWITCH]
+    def _publish_switch_value(self, value: int | None) -> None:
+        """Share each reply or connection failure with all enabled switches."""
+        for switch in self._active_switches or [self]:
+            switch._apply_switch_value(value)
+            # Different accepted reports may share the same millisecond timestamp.
+            if switch.available:
+                switch._switch_report_count += 1
+            if switch._initial_query_complete or not switch._state_updates_active:
+                switch.async_write_ha_state()
 
     async def async_update(self) -> None:
         """Query in a worker and apply the result on the event loop."""
-        sequence_number_before_query = (
-            self._device.last_state_sequence_number
-        )
-        state = await self.hass.async_add_executor_job(
-            self._device.query
-        )
+        before = self._switch_report_count
+        state = await self.hass.async_add_executor_job(self._device.query)
         if not self._state_updates_active:
             return
-        if (
-            SWITCH not in state
-            and self._device.last_state_sequence_number
-            == sequence_number_before_query
-        ):
-            self._attr_available = False
+        # A countdown or an empty reply advances the device timestamp too.
+        if SWITCH not in state and self._switch_report_count == before:
+            self._publish_switch_value(None)
 
     def _handle_state_report(
         self, state: dict, sequence_number: int
@@ -127,26 +140,29 @@ class CozyLifeSwitch(SwitchEntity):
             and sequence_number < latest_sequence_number
         ):
             return
-        self._state[SWITCH] = value
-        self._attr_is_on = value != 0
-        self._attr_available = True
-        if self._initial_query_complete:
-            self.async_write_ha_state()
+        self._publish_switch_value(value)
 
     async def async_added_to_hass(self) -> None:
         """Subscribe after Home Assistant can safely receive state writes."""
         await super().async_added_to_hass()
         self._state_updates_active = True
-        self._remove_state_callback = self._device.add_state_callback(
-            self._handle_state_report
-        )
-        await self.async_update()
+        # The main switch is registered first unless disabled in Home Assistant.
+        self._attr_should_poll = not self._active_switches
+        self._active_switches.append(self)
+        if self.should_poll:
+            self._remove_state_callback = self._device.add_state_callback(
+                self._handle_state_report
+            )
+            await self.async_update()
+        else:
+            self._apply_switch_value(self._active_switches[0]._switch_value)
         if self._state_updates_active:
             self._initial_query_complete = True
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop transport callbacks before Home Assistant removes the entity."""
         self._state_updates_active = False
+        self._active_switches.remove(self)
         if self._remove_state_callback is not None:
             self._remove_state_callback()
             self._remove_state_callback = None
@@ -154,7 +170,7 @@ class CozyLifeSwitch(SwitchEntity):
 
     def update(self) -> None:
         """Poll the device so an unavailable switch can recover."""
-        self._refresh_state()
+        self._apply_switch_value(self._device.query().get(SWITCH))
     
     @property
     def name(self) -> str:
@@ -175,33 +191,41 @@ class CozyLifeSwitch(SwitchEntity):
         """Return a unique ID."""
         return self._unique_id
 
-    async def _async_control(self, value: int) -> bool:
+    async def _async_control(self, turn_on: bool) -> None:
         """Run device input/output in a worker and own state on the event loop."""
         try:
-            control_succeeded = await self.hass.async_add_executor_job(
-                self._device.control,
-                {SWITCH: value},
-            )
+            if self._channel is None:
+                on_value = self._device.switch_mask or self._turn_on_value
+                control_succeeded = await self.hass.async_add_executor_job(
+                    self._device.control, {SWITCH: on_value if turn_on else 0}
+                )
+            else:
+                before = self._switch_report_count
+                control_succeeded = await self.hass.async_add_executor_job(
+                    self._device.control_switch_channel, self._channel, turn_on
+                )
+                if control_succeeded is None:
+                    # A newer accepted report may have invalidated the query.
+                    if self._switch_report_count == before:
+                        self._publish_switch_value(None)
+                    raise HomeAssistantError("Unable to read CozyLife switch state")
         except DeviceCommandRejectedError as err:
             raise HomeAssistantError(
                 "CozyLife device rejected command"
             ) from err
 
         if not control_succeeded:
-            self._attr_available = False
-            self.async_write_ha_state()
+            self._publish_switch_value(None)
             raise HomeAssistantError(
                 "Unable to send command to CozyLife device"
             )
 
-        return True
-
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the switch without changing state from a worker thread."""
         _LOGGER.info(f'turn_on:{kwargs}')
-        await self._async_control(self._turn_on_value)
+        await self._async_control(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the switch without changing state from a worker thread."""
         _LOGGER.info('turn_off')
-        await self._async_control(0)
+        await self._async_control(False)

@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TypeGuard
 
 from homeassistant.helpers.device_registry import DeviceInfo
 
-from .const import DOMAIN
+from .const import DOMAIN, SWITCH, SWITCH_TYPE_CODE
 from .tcp_client import tcp_client
+
+
+def is_switch_bitmap(value: object) -> TypeGuard[int]:
+    """Reject missing values and booleans before applying an eight-bit mask."""
+    return type(value) is int and 0 <= value <= 255
 
 
 class _StateSubscription:
@@ -58,6 +64,18 @@ class CozyLifeDevice:
         return self._client.dpid
 
     @property
+    def switch_mask(self) -> int:
+        """Only a multi-bit product preset declares independent switch channels."""
+        if self.device_type_code != SWITCH_TYPE_CODE or int(SWITCH) not in self.dpid:
+            return 0
+        value = self._client.product_presets.get(SWITCH)
+        if isinstance(value, str) and value.isdecimal() and len(value) <= 3:
+            value = int(value)
+        if not is_switch_bitmap(value) or value.bit_count() < 2:
+            return 0
+        return value
+
+    @property
     def last_state_sequence_number(self) -> int | None:
         """Return the latest accepted device state timestamp."""
         return self._client.last_state_sequence_number
@@ -89,6 +107,21 @@ class CozyLifeDevice:
     def control(self, payload: dict) -> bool:
         """Send a device control request through the transport."""
         return self._client.control(payload)
+
+    def control_switch_channel(self, channel: int, turn_on: bool) -> bool | None:
+        """Return None if no safe bitmap was read, otherwise the write result."""
+        if not 1 <= channel <= 8:
+            return False
+        bit = 1 << (channel - 1)
+        if not self.switch_mask & bit:
+            return False
+
+        current = self.query([int(SWITCH)]).get(SWITCH)
+        if not is_switch_bitmap(current):
+            return None
+        # A channel write replaces the whole bitmap, including other outputs.
+        value = current | bit if turn_on else current & ~bit
+        return self.control({SWITCH: value})
 
     def add_state_callback(
         self, callback: Callable[[dict, int], None]

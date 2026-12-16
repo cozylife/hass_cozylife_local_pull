@@ -31,6 +31,7 @@ class SequencedDeviceClient:
         "name": "Test Device 1234",
     }
     dpid = [1, 4]
+    switch_mask = 0
 
     def __init__(
         self, states: list[dict[str, int]], control_result: bool = True

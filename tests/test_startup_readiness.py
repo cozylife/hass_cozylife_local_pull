@@ -25,6 +25,7 @@ class DelayedTransport:
 
     device_model_name = "Test Device"
     dpid = [1, 2, 4, 6, 13]
+    product_presets = {}
     last_state_sequence_number = 1700000000000
 
     def __init__(

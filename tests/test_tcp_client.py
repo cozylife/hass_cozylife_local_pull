@@ -1451,6 +1451,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
 
     def test_ready_callback_registered_after_handshake_runs_immediately(self) -> None:
         """Platform registration cannot miss an already completed handshake."""
+        model = {**VALID_PID_LIST[0]["m"][0], "p_c_d": {"1": "15"}}
         with patch.object(tcp_client, "_reconnect"):
             client = tcp_client("192.0.2.1")
         workers: list[DormantThread] = []
@@ -1470,7 +1471,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             ),
         ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
+            return_value=[{"c": "00", "m": [model]}],
         ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
@@ -1484,6 +1485,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         register_callback(callback_clients.append)
 
         self.assertEqual(callback_clients, [client])
+        self.assertEqual(callback_clients[0].product_presets, {"1": "15"})
 
     def test_failing_ready_callback_does_not_block_other_callbacks(self) -> None:
         """A platform callback failure cannot invalidate a ready connection."""

@@ -7,7 +7,9 @@ from importlib.util import find_spec
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from homeassistant.exceptions import HomeAssistantError
 
 import custom_components.hass_cozylife_local_pull as integration
 from custom_components.hass_cozylife_local_pull import light as light_platform
@@ -34,6 +36,7 @@ class RecordingClient:
     device_model_name = "Test Socket"
     device_type_code = "00"
     dpid = [1, 2]
+    product_presets = {}
     last_state_sequence_number = 1700000000000
 
     def __init__(self) -> None:
@@ -79,6 +82,30 @@ class RecordingClient:
     def close(self) -> None:
         """Record transport cleanup."""
         self.closed = True
+
+
+class SwitchClient(RecordingClient):
+    """Deliver switch query results through the same callbacks as the transport."""
+
+    product_presets = {"1": "3"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.state = {"1": 2}
+
+    def report(self, state: dict[str, int], *, advance: bool = True) -> None:
+        """Publish one timestamped device reply."""
+        if advance:
+            self.last_state_sequence_number += 1
+        for callback in self.state_callbacks:
+            callback(state, self.last_state_sequence_number)
+
+    def query(self, attr: list[int] | None = None) -> dict[str, int]:
+        """Return the current physical state separately from the entity cache."""
+        self.query_calls.append(attr)
+        if self.state:
+            self.report(self.state)
+        return self.state
 
 
 class CozyLifeDeviceContractTest(unittest.TestCase):
@@ -235,6 +262,209 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
 class DevicePlatformSetupTest(unittest.IsolatedAsyncioTestCase):
     """Verify platforms consume registered devices rather than transports."""
 
+    async def test_switch_entities_follow_only_valid_preset_bits(self) -> None:
+        """Preserve the main switch and add only the declared physical channels."""
+        cases = (
+            ({"1": "3"}, [1, 2]),
+            ({"1": "15"}, [1, 2, 3, 4]),
+            ({"1": 129}, [1, 8]),
+            ({"1": "255"}, list(range(1, 9))),
+            ({}, []),
+            ({"1": "1"}, []),
+            ({"1": "4"}, []),
+            ({"1": "0"}, []),
+            ({"1": "-1"}, []),
+            ({"1": "259"}, []),
+            ({"1": "invalid"}, []),
+            ({"1": 3.5}, []),
+        )
+        for presets, channels in cases:
+            with self.subTest(presets=presets):
+                client = RecordingClient()
+                client.product_presets = presets
+                device = CozyLifeDevice(client)
+                entities = await self.add_switches(device)
+                self.assertEqual(
+                    [entity.unique_id for entity in entities],
+                    ["device-1234"] + [f"device-1234_switch_{n}" for n in channels],
+                )
+                self.assertEqual(entities[0].name, "Test Socket 1234")
+                self.assertEqual(len({e.name for e in entities}), len(entities))
+                self.assertTrue(
+                    all(e.device_info == device.device_info for e in entities)
+                )
+                self.assertEqual(client.query_calls, [])
+
+    async def add_switches(self, device: CozyLifeDevice) -> list[CozyLifeSwitch]:
+        """Register a ready device through the Home Assistant switch platform."""
+        runtime = {
+            "devices": {device.device_id: device},
+            "device_callbacks": [],
+            "lock": threading.RLock(),
+            "stopped": False,
+        }
+        entities = []
+        await switch_platform.async_setup_entry(
+            SimpleNamespace(loop=asyncio.get_running_loop()),
+            SimpleNamespace(runtime_data=runtime),
+            entities.extend,
+        )
+        await asyncio.sleep(0)
+        return entities
+
+    async def start_switches(self, client: SwitchClient) -> list[CozyLifeSwitch]:
+        """Let each query callback run before the next entity joins."""
+        async def run_job(target, *args):
+            result = await asyncio.to_thread(target, *args)
+            await asyncio.sleep(0)
+            return result
+
+        entities = await self.add_switches(CozyLifeDevice(client))
+        for entity in entities:
+            entity.hass = SimpleNamespace(
+                loop=asyncio.get_running_loop(), async_add_executor_job=run_job
+            )
+            entity.async_write_ha_state = Mock()
+            await entity.async_added_to_hass()
+            await asyncio.sleep(0)
+        return entities
+
+    async def test_switches_share_one_query_and_follow_each_report(self) -> None:
+        """A late channel uses the latest reply and never polls independently."""
+        client = SwitchClient()
+        main, first, second = await self.start_switches(client)
+        self.assertEqual(client.query_calls, [None])
+        self.assertTrue(main.should_poll)
+        self.assertFalse(first.should_poll)
+        self.assertFalse(second.should_poll)
+        self.assertTrue(all(e.available for e in (main, first, second)))
+        self.assertEqual((main.is_on, first.is_on, second.is_on), (True, False, True))
+
+        client.report({"1": 1})
+        await asyncio.sleep(0)
+        self.assertEqual((main.is_on, first.is_on, second.is_on), (True, True, False))
+        client.report({"1": 0})
+        await asyncio.sleep(0)
+        self.assertEqual((main.is_on, first.is_on, second.is_on), (False, False, False))
+
+        # A queued switch report can be superseded before the event loop runs it.
+        client.report({"1": 3})
+        client.report({"2": 42})
+        await asyncio.sleep(0)
+        self.assertEqual((main.is_on, first.is_on, second.is_on), (False, False, False))
+
+    async def test_channel_control_reads_each_time_and_preserves_other_bits(self) -> None:
+        """Sending a command alone cannot replace the last reported state."""
+        client = SwitchClient()
+        main, first, second = await self.start_switches(client)
+        await first.async_turn_on()
+        await asyncio.sleep(0)
+        self.assertEqual(client.control_calls, [{"1": 3}])
+        self.assertFalse(first.is_on)
+        self.assertTrue(second.is_on)
+
+        client.state = {"1": 3}
+        await first.async_turn_off()
+        client.state = {"1": 2}
+        await second.async_turn_off()
+        self.assertEqual(client.query_calls, [None, [1], [1], [1]])
+        self.assertEqual(client.control_calls, [{"1": 3}, {"1": 2}, {"1": 0}])
+
+        await main.async_turn_on()
+        await main.async_turn_off()
+        self.assertEqual(client.control_calls[-2:], [{"1": 3}, {"1": 0}])
+        self.assertEqual(len(client.query_calls), 4)
+
+    async def test_failed_channel_read_never_sends_and_all_switches_recover(self) -> None:
+        """A missing or invalid bitmap cannot be treated as all channels off."""
+        client = SwitchClient()
+        switches = await self.start_switches(client)
+        for state in ({}, {"2": 0}, {"1": None}, {"1": True}, {"1": -1}, {"1": 256}):
+            with self.subTest(state=state):
+                client.state = state
+                with self.assertRaises(HomeAssistantError):
+                    await switches[1].async_turn_on()
+                await asyncio.sleep(0)
+                self.assertEqual(client.control_calls, [])
+                self.assertFalse(any(s.available for s in switches))
+                self.assertEqual([s.is_on for s in switches], [True, False, True])
+                client.report({"1": 2})
+                await asyncio.sleep(0)
+                self.assertTrue(all(s.available for s in switches))
+
+    async def test_failed_main_poll_affects_every_channel_until_next_reply(self) -> None:
+        """An empty device query must not leave channels showing stale availability."""
+        client = SwitchClient()
+        switches = await self.start_switches(client)
+        for state in ({}, {"2": 12}):
+            with self.subTest(state=state):
+                client.state = state
+                await switches[0].async_update()
+                await asyncio.sleep(0)
+                self.assertFalse(any(s.available for s in switches))
+                client.report({"1": 0})
+                await asyncio.sleep(0)
+                self.assertTrue(all(s.available for s in switches))
+                self.assertFalse(any(s.is_on for s in switches))
+
+    async def test_poll_uses_accepted_switch_report_when_query_lacks_switch(self) -> None:
+        """Equal timestamps can merge a switch report with a countdown reply."""
+        client = SwitchClient()
+        switches = await self.start_switches(client)
+
+        def merged_reply(_attributes):
+            client.report({"1": 1, "2": 12})
+            return {"2": 12}
+
+        with patch.object(client, "query", side_effect=merged_reply):
+            await switches[0].async_update()
+            await asyncio.sleep(0)
+        self.assertTrue(all(s.available for s in switches))
+        self.assertEqual([s.is_on for s in switches], [True, True, False])
+
+        def empty_reply(_attributes):
+            client.report({})
+            return {}
+
+        with patch.object(client, "query", side_effect=empty_reply):
+            await switches[0].async_update()
+            await asyncio.sleep(0)
+        self.assertFalse(any(s.available for s in switches))
+
+    async def test_superseded_channel_read_keeps_newer_switch_report(self) -> None:
+        """The transport returns no data for a stale query, even if a report arrived."""
+        client = SwitchClient()
+        switches = await self.start_switches(client)
+
+        def superseded_query(_attributes):
+            client.report({"1": 1})
+            return {}
+
+        with patch.object(client, "query", side_effect=superseded_query):
+            with self.assertRaises(HomeAssistantError):
+                await switches[1].async_turn_off()
+        self.assertEqual(client.control_calls, [])
+        self.assertTrue(all(s.available for s in switches))
+        self.assertEqual([s.is_on for s in switches], [True, True, False])
+
+    async def test_equal_timestamp_report_survives_failed_poll_and_channel_read(self) -> None:
+        """An accepted report may reuse the last Unix millisecond timestamp."""
+        client = SwitchClient()
+        switches = await self.start_switches(client)
+
+        def rejected_query(_attributes):
+            client.report({"1": 1}, advance=False)
+            return {}
+
+        with patch.object(client, "query", side_effect=rejected_query):
+            await switches[0].async_update()
+            self.assertTrue(all(s.available for s in switches))
+            with self.assertRaises(HomeAssistantError):
+                await switches[1].async_turn_off()
+        self.assertTrue(all(s.available for s in switches))
+        self.assertEqual([s.is_on for s in switches], [True, True, False])
+        self.assertEqual(client.control_calls, [])
+
     async def test_light_platform_adds_registered_device_without_querying(self) -> None:
         """Config entry setup adds a device-backed light without blocking I/O."""
         setup_entry = getattr(light_platform, "async_setup_entry", None)
@@ -266,25 +496,9 @@ class DevicePlatformSetupTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_switch_platform_adds_registered_device_without_querying(self) -> None:
         """Config entry setup adds a device-backed switch without blocking I/O."""
-        setup_entry = getattr(switch_platform, "async_setup_entry", None)
-        self.assertTrue(callable(setup_entry))
-        if not callable(setup_entry):
-            return
-
         client = RecordingClient()
         device = CozyLifeDevice(client)
-        runtime = {
-            "devices": {device.device_id: device},
-            "device_callbacks": [],
-            "lock": threading.RLock(),
-            "stopped": False,
-        }
-        entry = SimpleNamespace(runtime_data=runtime)
-        added_entities = []
-        hass = SimpleNamespace(loop=asyncio.get_running_loop())
-
-        await setup_entry(hass, entry, added_entities.extend)
-        await asyncio.sleep(0)
+        added_entities = await self.add_switches(device)
 
         self.assertEqual(len(added_entities), 1)
         self.assertIsInstance(added_entities[0], CozyLifeSwitch)

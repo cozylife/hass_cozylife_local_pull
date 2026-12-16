@@ -58,6 +58,7 @@ class tcp_client(object):
     def __init__(self, ip, lang: str = LANG):
         self._ip = ip
         self._lang = lang
+        self.product_presets: dict[str, object] = {}
         self._connect = None  # Initialize _connect as None
         self._connecting_socket = None
         self._receive_buffer = b''
@@ -663,6 +664,8 @@ class tcp_client(object):
         self._icon = product_metadata['i']
         self._device_model_name = product_metadata['n']
         self._dpid = product_metadata['dpid']
+        presets = product_metadata.get('p_c_d')
+        self.product_presets = presets if isinstance(presets, dict) else {}
 
         for response in pending_states:
             self._queue_state_response(response)
