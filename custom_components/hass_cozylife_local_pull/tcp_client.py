@@ -6,7 +6,7 @@ import socket
 import time
 from typing import Callable, Optional, Union, Any
 import logging
-from .utils import get_pid_list, get_sn
+from .utils import get_pid_list, get_sn, masked_address, masked_identifier
 from .const import LANG
 import threading
 
@@ -146,7 +146,7 @@ class tcp_client(object):
             if worker.is_alive():
                 _LOGGER.warning(
                     'Reconnect worker did not stop for %s within timeout',
-                    self._ip,
+                    masked_address(self._ip),
                 )
         if (
             state_listener is not None
@@ -156,7 +156,7 @@ class tcp_client(object):
             if state_listener.is_alive():
                 _LOGGER.warning(
                     'State listener did not stop for %s within timeout',
-                    self._ip,
+                    masked_address(self._ip),
                 )
 
         with self._io_lock:
@@ -203,7 +203,7 @@ class tcp_client(object):
             try:
                 callback(self)
             except Exception:
-                _LOGGER.exception('Ready callback failed for %s', self._ip)
+                _LOGGER.exception('Ready callback failed for %s', masked_address(self._ip))
 
     def add_state_callback(
         self, callback: Callable[[dict, int], None]
@@ -229,16 +229,17 @@ class tcp_client(object):
             result = response.get('res')
             if type(result) is not int:
                 _LOGGER.info(
-                    'Device state response result is invalid: cmd=%s sn=%s',
+                    'Device state response result is invalid: cmd=%s',
                     command,
-                    response.get('sn'),
                 )
                 return None
             if result != 0:
+                # Keep only a parsed Unix millisecond timestamp in diagnostics.
+                timestamp = self._parse_sequence_number(response.get('sn'))
                 _LOGGER.info(
                     'Discarding device state payload: cmd=%s sn=%s res=%s',
                     command,
-                    response.get('sn'),
+                    timestamp if timestamp is not None and timestamp < 10**13 else None,
                     result,
                 )
                 return None
@@ -282,7 +283,7 @@ class tcp_client(object):
                         callback(state, sequence_number)
                     except Exception:
                         _LOGGER.exception(
-                            'State callback failed for %s', self._ip
+                            'State callback failed for %s', masked_address(self._ip)
                         )
 
     def _queue_state_report(self, state: dict, sequence_number: int) -> None:
@@ -389,7 +390,7 @@ class tcp_client(object):
                                 else:
                                     _LOGGER.info(
                                         'Ignoring unexpected idle response from %s',
-                                        self._ip,
+                                        masked_address(self._ip),
                                     )
                     finally:
                         if report_queued:
@@ -398,7 +399,10 @@ class tcp_client(object):
                 should_reconnect = False
                 with self._io_lock:
                     if self._connect is connection:
-                        _LOGGER.info('State listener error: %s', err)
+                        _LOGGER.info(
+                            'State listener failed for %s: %s',
+                            masked_address(self._ip), err,
+                        )
                         self._close_connection()
                         should_reconnect = not self._stop_event.is_set()
                 if should_reconnect:
@@ -479,7 +483,10 @@ class tcp_client(object):
                         return
 
                     if retry_error is not None:
-                        _LOGGER.info(f'Reconnection failed: {retry_error}')
+                        _LOGGER.info(
+                            'Connection failed for %s: %s',
+                            masked_address(self._ip), retry_error,
+                        )
                         if self._stop_event.wait(60):
                             return
             finally:
@@ -567,6 +574,7 @@ class tcp_client(object):
     
     def _device_info(self) -> bool:
         """Request device information and report whether the handshake is valid."""
+        address = masked_address(self._ip)
         resp_json = None
         pending_states: list[dict] = []
         with self._io_lock:
@@ -592,8 +600,8 @@ class tcp_client(object):
                     if response_sequence_number == request_sequence_number:
                         resp_json = response
                         break
-            except Exception:
-                _LOGGER.info('_device_info.recv.error')
+            except Exception as err:
+                _LOGGER.info('Handshake failed for %s: %s', address, type(err).__name__)
             finally:
                 if self._connect:
                     try:
@@ -604,42 +612,47 @@ class tcp_client(object):
         if resp_json is None:
             return False
         
-        if (
-            type(resp_json.get('cmd')) is not int
-            or resp_json['cmd'] != CMD_INFO
-            or type(resp_json.get('res')) is not int
-            or resp_json['res'] != 0
-        ):
-            _LOGGER.info('_device_info.recv.protocol_error')
+        if type(resp_json.get('cmd')) is not int or type(resp_json.get('res')) is not int:
+            _LOGGER.info('Handshake failed for %s: invalid cmd or res', address)
+            return False
+        if resp_json['cmd'] != CMD_INFO or resp_json['res'] != 0:
+            _LOGGER.info(
+                'Handshake rejected for %s: cmd=%r res=%r',
+                address, resp_json['cmd'], resp_json['res'],
+            )
             return False
 
         message = resp_json.get('msg')
         if not isinstance(message, dict):
-            _LOGGER.info('_device_info.recv.error1')
+            _LOGGER.info('Handshake failed for %s: invalid msg', address)
             return False
 
         device_id = message.get('did')
         if not isinstance(device_id, str) or not device_id:
-            _LOGGER.info('_device_info.recv.error2')
+            _LOGGER.info('Handshake failed for %s: invalid did', address)
             return False
 
+        device_label = masked_identifier(device_id)
         # A reused address must not redirect existing entities to another device.
         if self._ready and self._device_id != device_id:
             _LOGGER.warning(
-                'Device identity mismatch: expected=%s, received=%s',
-                self._device_id,
-                device_id,
+                'Device identity mismatch for %s: expected=%r received=%r',
+                address, masked_identifier(self._device_id), device_label,
             )
             return False
 
         product_id = message.get('pid')
         if not isinstance(product_id, str) or not product_id:
-            _LOGGER.info('_device_info.recv.error3')
+            _LOGGER.info('Handshake failed for %s did=%r: invalid pid', address, device_label)
             return False
 
+        product_label = masked_identifier(product_id)
         pid_list = get_pid_list(self._lang)
         if not pid_list:
-            _LOGGER.info('_device_info.product_metadata.empty')
+            _LOGGER.info(
+                'No product metadata for %s did=%r pid=%r',
+                address, device_label, product_label,
+            )
             return False
 
         product_metadata = None
@@ -655,7 +668,10 @@ class tcp_client(object):
                 break
 
         if product_metadata is None:
-            _LOGGER.info('_device_info.product_metadata.unmapped')
+            _LOGGER.info(
+                'Unmapped product for %s did=%r pid=%r',
+                address, device_label, product_label,
+            )
             return False
 
         self._device_id = device_id
@@ -671,12 +687,10 @@ class tcp_client(object):
             self._queue_state_response(response)
         self._drain_state_reports()
         
-        # _LOGGER.info(pid_list)
-        _LOGGER.info(self._device_id)
-        _LOGGER.info(self._device_type_code)
-        _LOGGER.info(self._pid)
-        _LOGGER.info(self._device_model_name)
-        _LOGGER.info(self._icon)
+        _LOGGER.debug(
+            'Handshake complete for %s did=%r pid=%r type=%r',
+            address, device_label, product_label, device_type_code,
+        )
         return True
     
     def _get_package(self, cmd: int, payload: dict) -> tuple[bytes, int]:
@@ -795,7 +809,7 @@ class tcp_client(object):
                     raise TimeoutError('Timed out waiting for the query response')
 
                 except Exception as e:
-                    _LOGGER.info(f'_send_receiver.error: {e}')
+                    _LOGGER.info('Query failed for %s: %s', masked_address(self._ip), e)
                     self._close_connection()
                     self._reconnect()  # Reconnect on exception
                     return {}
@@ -883,7 +897,7 @@ class tcp_client(object):
                 except DeviceCommandRejectedError:
                     raise
                 except Exception as err:
-                    _LOGGER.info(f'control.error: {err}')
+                    _LOGGER.info('Control failed for %s: %s', masked_address(self._ip), err)
                     self._close_connection()
                     self._reconnect()
                     return False

@@ -19,6 +19,7 @@ from .const import (
 from .device import CozyLifeDevice
 from .udp_discover import get_ip
 from .tcp_client import tcp_client
+from .utils import masked_address, masked_identifier
 
 
 DISCOVERY_INTERVAL = timedelta(seconds=60)
@@ -69,7 +70,7 @@ def register_device_callback(
         try:
             callback(device)
         except Exception:
-            _LOGGER.exception('Device callback failed for %s', device.device_id)
+            _LOGGER.exception('Device callback failed for %r', masked_identifier(device.device_id))
 
 
 def _register_ready_device(state: dict, client: tcp_client) -> None:
@@ -89,6 +90,7 @@ def _register_ready_device(state: dict, client: tcp_client) -> None:
         replaced_client = existing_device.replace_client(client)
         if replaced_client is None:
             return
+        _LOGGER.debug('Replaced connection for existing did=%r', masked_identifier(client.device_id))
 
         with state['lock']:
             if replaced_client in state['tcp_client']:
@@ -101,10 +103,11 @@ def _register_ready_device(state: dict, client: tcp_client) -> None:
             replaced_client.close()
         except Exception:
             _LOGGER.exception(
-                'Failed to close replaced client for %s', client.device_id
+                'Failed to close replaced client for %r', masked_identifier(client.device_id)
             )
         return
 
+    _LOGGER.debug('Registered device did=%r', masked_identifier(device.device_id))
     for callback in callbacks:
         with state['lock']:
             if state['stopped']:
@@ -112,7 +115,7 @@ def _register_ready_device(state: dict, client: tcp_client) -> None:
         try:
             callback(device)
         except Exception:
-            _LOGGER.exception('Device callback failed for %s', device.device_id)
+            _LOGGER.exception('Device callback failed for %r', masked_identifier(device.device_id))
 
 
 def _add_new_clients(state: dict, ips: list[str], lang: str) -> None:
@@ -126,11 +129,12 @@ def _add_new_clients(state: dict, ips: list[str], lang: str) -> None:
             state['known_ips'].add(ip)
 
         try:
+            _LOGGER.debug('Creating connection for address=%s', masked_address(ip))
             client = tcp_client(ip, lang=lang)
         except Exception:
             with state['lock']:
                 state['known_ips'].discard(ip)
-            _LOGGER.exception('Failed to create client for %s', ip)
+            _LOGGER.exception('Failed to create client for %s', masked_address(ip))
             continue
 
         with state['lock']:
@@ -143,7 +147,7 @@ def _add_new_clients(state: dict, ips: list[str], lang: str) -> None:
             try:
                 client.close()
             except Exception:
-                _LOGGER.exception('Failed to close late client for %s', ip)
+                _LOGGER.exception('Failed to close late client for %s', masked_address(ip))
             continue
 
         client.add_ready_callback(

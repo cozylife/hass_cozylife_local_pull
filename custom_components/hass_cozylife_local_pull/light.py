@@ -37,6 +37,7 @@ from .const import (
 )
 from .device import CozyLifeDevice
 from .tcp_client import DeviceCommandRejectedError
+from .utils import masked_identifier
 from . import register_device_callback
 import logging
 
@@ -78,7 +79,6 @@ class CozyLifeLight(LightEntity):
     
     def __init__(self, device: CozyLifeDevice) -> None:
         """Keep the registered light identity and initialize its color capabilities."""
-        _LOGGER.info('__init__')
         self._device = device
         self._attr_device_info = device.device_info
         self._state: dict[str, int] = {}
@@ -90,8 +90,6 @@ class CozyLifeLight(LightEntity):
         self._name = device.device_model_name + ' ' + device.device_id[-4:]
         self._attr_supported_color_modes = set()
         
-        _LOGGER.info(f'before:{self._unique_id}._attr_color_mode={self._attr_color_mode}._attr_supported_color_modes='
-                     f'{self._attr_supported_color_modes}.dpid={device.dpid}')
         # h s
         if 3 in device.dpid:
             self._attr_color_mode = ColorMode.COLOR_TEMP
@@ -106,10 +104,6 @@ class CozyLifeLight(LightEntity):
                 ColorMode.BRIGHTNESS if 4 in device.dpid else ColorMode.ONOFF
             )
             self._attr_supported_color_modes.add(self._attr_color_mode)
-        
-        _LOGGER.info(f'after:{self._unique_id}._attr_color_mode={self._attr_color_mode}._attr_supported_color_modes='
-                     f'{self._attr_supported_color_modes}.dpid={device.dpid}')
-        
 
     def _refresh_state(self) -> None:
         """Refresh state, marking the light unavailable without switch data."""
@@ -255,6 +249,10 @@ class CozyLifeLight(LightEntity):
         await self.async_update()
         if self._state_updates_active:
             self._initial_query_complete = True
+            _LOGGER.debug(
+                'Light added did=%r available=%s',
+                masked_identifier(self._device.device_id), self.available,
+            )
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop transport callbacks before Home Assistant removes the entity."""

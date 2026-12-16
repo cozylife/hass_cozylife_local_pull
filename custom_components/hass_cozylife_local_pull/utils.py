@@ -12,6 +12,19 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
+def masked_address(address: str) -> str:
+    """Correlate discovery and connection logs without exposing a full address."""
+    if not isinstance(address, str):
+        return '***'
+    suffix = address.rpartition('.')[2]
+    return f'***.{suffix}' if suffix.isdecimal() and len(suffix) <= 3 else '***'
+
+
+def masked_identifier(identifier: str) -> str:
+    """Only include the suffix of a device or product identifier in logs."""
+    return f'***{identifier[-4:]}' if len(identifier) > 4 else '***'
+
+
 def get_sn() -> str:
     """
     message sn

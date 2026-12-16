@@ -70,7 +70,7 @@ class FakeDatagramSocket:
         close_error: OSError | None = None,
     ) -> None:
         self.timeout: float | None = None
-        self.timeouts: list[float] = []
+        self.elapsed = 0.0
         self.receive_count = 0
         self.responses = (
             responses
@@ -95,23 +95,21 @@ class FakeDatagramSocket:
         if self.configuration_error_at == "settimeout":
             raise OSError("Injected settimeout failure")
         self.timeout = value
-        self.timeouts.append(value)
 
     def sendto(self, *args: object) -> None:
         """Accept discovery broadcasts or raise an injected failure."""
         if self.send_error is not None:
             raise self.send_error
 
-    def recvfrom(self, *args: object) -> tuple[bytes, tuple[str, int]]:
+    def recvfrom(self, size: int) -> tuple[bytes, tuple[str, int]]:
         """Return one response, then end collection with a timeout."""
         self.receive_count += 1
         if self.receive_count == self.receive_error_at:
             raise OSError("Injected receive failure")
         if self.responses:
-            response = self.responses[0]
-            if len(args) < 2 or args[1] != socket.MSG_PEEK:
-                self.responses.pop(0)
-            return response
+            return self.responses.pop(0)
+        assert self.timeout is not None
+        self.elapsed += self.timeout
         raise TimeoutError
 
     def close(self) -> None:
@@ -133,6 +131,67 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
         sequence_patcher.start()
         self.addCleanup(sequence_patcher.stop)
 
+    def test_discovery_collects_between_broadcasts_and_after_the_last(self) -> None:
+        """A device that misses the first burst can still reply in this round."""
+        fake_socket = FakeDatagramSocket(discover_device=False)
+        sends = []
+
+        def send(payload: bytes, address: tuple[str, int]) -> None:
+            sends.append((fake_socket.elapsed, json.loads(payload)["sn"]))
+            if len(sends) == 1:
+                fake_socket.responses.append(
+                    (_discovery_response(), ("192.0.2.10", 6095))
+                )
+            elif fake_socket.elapsed >= 0.5:
+                fake_socket.responses.append(
+                    (_discovery_response(did="device-2"), ("192.0.2.11", 6095))
+                )
+
+        with (
+            patch("socket.socket", return_value=fake_socket),
+            patch("time.monotonic", side_effect=lambda: fake_socket.elapsed),
+            patch(
+                "custom_components.hass_cozylife_local_pull.udp_discover.get_sn",
+                side_effect=["1000", "1001", "1002"],
+            ),
+            patch.object(fake_socket, "sendto", side_effect=send),
+        ):
+            discovered_ips = get_ip()
+
+        self.assertEqual(discovered_ips, ["192.0.2.10", "192.0.2.11"])
+        self.assertEqual(sends, [(0.0, "1000"), (0.25, "1000"), (0.5, "1000")])
+        self.assertAlmostEqual(fake_socket.elapsed, 1.1)
+
+    def test_full_discovery_stops_reading_but_finishes_broadcasts(self) -> None:
+        """Reaching the address limit must not change the broadcast schedule."""
+        addresses = [f"192.0.2.{i}" for i in range(1, 255)]
+        addresses.extend(["198.51.100.1", "198.51.100.2"])
+        fake_socket = FakeDatagramSocket(
+            responses=[
+                (_discovery_response(did=f"device-{i}"), (address, 6095))
+                for i, address in enumerate(addresses)
+            ]
+        )
+        sends = []
+
+        def advance(seconds: float) -> None:
+            fake_socket.elapsed += seconds
+
+        with (
+            patch("socket.socket", return_value=fake_socket),
+            patch("time.monotonic", side_effect=lambda: fake_socket.elapsed),
+            patch("time.sleep", side_effect=advance),
+            patch.object(
+                fake_socket, "sendto", side_effect=lambda *_: sends.append(fake_socket.elapsed)
+            ),
+        ):
+            discovered_ips = get_ip()
+
+        self.assertEqual(discovered_ips, addresses[:255])
+        self.assertEqual(fake_socket.receive_count, 255)
+        self.assertTrue(fake_socket.closed)
+        self.assertEqual(sends, [0.0, 0.25, 0.5])
+
     def test_get_ip_limits_timeout_to_discovery_socket(self) -> None:
         """Discovery does not alter the process-wide default socket timeout."""
         previous_default = socket.getdefaulttimeout()
@@ -145,7 +204,6 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                 return_value=fake_socket,
             ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
             patch(
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.setdefaulttimeout"
             ) as set_default_timeout,
@@ -163,45 +221,26 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
         self.assertTrue(fake_socket.closed)
         self.assertIsNone(socket.getdefaulttimeout())
 
-    def test_collection_waits_for_slower_device_within_deadline(self) -> None:
-        """Discovery retains a slower response within the collection budget."""
-        fake_socket = FakeDatagramSocket()
-        first_response = (
-            _discovery_response(did="device-1"),
-            ("192.0.2.10", 6095),
-        )
-        second_response = (
-            _discovery_response(did="device-2"),
-            ("192.0.2.11", 6095),
-        )
-        receive_count = 0
+    def test_discovery_accepts_first_reply_after_last_broadcast(self) -> None:
+        """Even the first valid reply can arrive near the end of the round."""
+        fake_socket = FakeDatagramSocket(discover_device=False)
+        receive = fake_socket.recvfrom
 
-        def receive(*args: object) -> tuple[bytes, tuple[str, int]]:
-            nonlocal receive_count
-            receive_count += 1
-            if len(args) >= 2 and args[1] == socket.MSG_PEEK:
-                return first_response
-            if receive_count == 2:
-                return first_response
-            if receive_count == 3 and fake_socket.timeout >= 0.2:
-                return second_response
-            raise socket.timeout
+        def delayed_receive(size: int) -> tuple[bytes, tuple[str, int]]:
+            if fake_socket.elapsed < 0.9 <= fake_socket.elapsed + fake_socket.timeout:
+                fake_socket.elapsed = 0.9
+                return _discovery_response(did="device-2"), ("192.0.2.11", 6095)
+            return receive(size)
 
         with (
-            patch(
-                "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
-                return_value=fake_socket,
-            ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
-            patch(
-                "custom_components.hass_cozylife_local_pull.udp_discover.time.monotonic",
-                return_value=0.0,
-            ),
-            patch.object(fake_socket, "recvfrom", side_effect=receive),
+            patch("socket.socket", return_value=fake_socket),
+            patch("time.monotonic", side_effect=lambda: fake_socket.elapsed),
+            patch.object(fake_socket, "recvfrom", side_effect=delayed_receive),
         ):
             discovered_ips = get_ip()
 
-        self.assertEqual(discovered_ips, ["192.0.2.10", "192.0.2.11"])
+        self.assertEqual(discovered_ips, ["192.0.2.11"])
+        self.assertAlmostEqual(fake_socket.elapsed, 1.1)
         self.assertTrue(fake_socket.closed)
 
     def test_get_ip_closes_socket_when_no_device_responds(self) -> None:
@@ -213,7 +252,6 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                 return_value=fake_socket,
             ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
         ):
             discovered_ips = get_ip()
 
@@ -227,7 +265,9 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
             FakeDatagramSocket(configuration_error_at="settimeout"),
             FakeDatagramSocket(send_error=OSError("Injected send failure")),
             FakeDatagramSocket(receive_error_at=1),
-            FakeDatagramSocket(receive_error_at=2),
+            FakeDatagramSocket(
+                responses=[(b"invalid", ("192.0.2.10", 6095))], receive_error_at=2
+            ),
         )
 
         for fake_socket in cases:
@@ -236,9 +276,6 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                     patch(
                         "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                         return_value=fake_socket,
-                    ),
-                    patch(
-                        "custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"
                     ),
                 ):
                     self.assertEqual(get_ip(), [])
@@ -251,7 +288,7 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
             responses=[
                 (_discovery_response(), ("192.0.2.10", 6095)),
             ],
-            receive_error_at=3,
+            receive_error_at=2,
         )
 
         with (
@@ -259,11 +296,23 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                 return_value=fake_socket,
             ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
             self.assertLogs(
                 "custom_components.hass_cozylife_local_pull.udp_discover",
                 level="WARNING",
             ),
+        ):
+            discovered_ips = get_ip()
+
+        self.assertEqual(discovered_ips, ["192.0.2.10"])
+        self.assertTrue(fake_socket.closed)
+
+    def test_later_broadcast_failure_preserves_discovered_addresses(self) -> None:
+        """An error sending the second broadcast must not lose the first reply."""
+        fake_socket = FakeDatagramSocket()
+        with (
+            patch("socket.socket", return_value=fake_socket),
+            patch("time.monotonic", side_effect=lambda: fake_socket.elapsed),
+            patch.object(fake_socket, "sendto", side_effect=[None, OSError("send failed")]),
         ):
             discovered_ips = get_ip()
 
@@ -281,7 +330,6 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                 return_value=fake_socket,
             ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
             self.assertLogs(
                 "custom_components.hass_cozylife_local_pull.udp_discover",
                 level="WARNING",
@@ -305,6 +353,8 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                     ("192.0.2.13", 6095),
                 ),
                 (_discovery_response(), ("192.0.2.14", 6095)),
+                (b"[" * 1024, ("192.0.2.15", 6095)),
+                (_discovery_response(did="device-2"), ("192.0.2.16", 6095)),
                 (_discovery_response(), ("192.0.2.14", 6095)),
             ]
         )
@@ -314,11 +364,10 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                 return_value=fake_socket,
             ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
         ):
             discovered_ips = get_ip()
 
-        self.assertEqual(discovered_ips, ["192.0.2.14"])
+        self.assertEqual(discovered_ips, ["192.0.2.14", "192.0.2.16"])
         self.assertTrue(fake_socket.closed)
 
     def test_get_ip_rejects_malformed_protocol_field_types(self) -> None:
@@ -367,9 +416,6 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                         "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                         return_value=fake_socket,
                     ),
-                    patch(
-                        "custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"
-                    ),
                 ):
                     discovered_ips = get_ip()
 
@@ -394,7 +440,6 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                 return_value=fake_socket,
             ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
             patch(
                 "custom_components.hass_cozylife_local_pull.udp_discover.time.monotonic",
                 return_value=0.0,
@@ -414,22 +459,43 @@ class UserDatagramProtocolDiscoveryTimeoutTest(unittest.TestCase):
             ]
         )
 
+        sends = []
         with (
+            patch.object(
+                fake_socket, "sendto", side_effect=lambda *_: sends.append(fake_socket.receive_count)
+            ),
             patch(
                 "custom_components.hass_cozylife_local_pull.udp_discover.socket.socket",
                 return_value=fake_socket,
             ),
-            patch("custom_components.hass_cozylife_local_pull.udp_discover.time.sleep"),
             patch(
                 "custom_components.hass_cozylife_local_pull.udp_discover.time.monotonic",
-                side_effect=(0.0, 0.2, 0.6, 1.0),
+                # Each invalid response takes 10 milliseconds to process.
+                side_effect=lambda: fake_socket.receive_count / 100,
             ),
         ):
             discovered_ips = get_ip()
 
         self.assertEqual(discovered_ips, [])
-        self.assertEqual(fake_socket.receive_count, 3)
-        self.assertEqual(fake_socket.timeouts[0], 0.1)
-        self.assertAlmostEqual(fake_socket.timeouts[1], 0.8)
-        self.assertAlmostEqual(fake_socket.timeouts[2], 0.4)
+        self.assertEqual(sends, [0, 25, 50])
+        self.assertEqual(fake_socket.receive_count, 110)
         self.assertTrue(fake_socket.closed)
+
+    def test_expired_broadcasts_are_not_sent_after_a_pause(self) -> None:
+        """A delayed worker skips expired intervals instead of sending a burst."""
+        for resumed_at, expected in ((0.6, [0.0, 0.6]), (1.2, [0.0])):
+            fake_socket = FakeDatagramSocket()
+            sends = []
+
+            def now() -> float:
+                return resumed_at if fake_socket.receive_count else 0.0
+
+            with (
+                self.subTest(resumed_at=resumed_at),
+                patch("socket.socket", return_value=fake_socket),
+                patch("time.monotonic", side_effect=now),
+                patch.object(fake_socket, "sendto", side_effect=lambda *_: sends.append(now())),
+            ):
+                self.assertEqual(get_ip(), ["192.0.2.10"])
+                self.assertEqual(sends, expected)
+                self.assertTrue(fake_socket.closed)

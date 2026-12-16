@@ -16,6 +16,7 @@ from . import register_device_callback
 from .const import MOTOR_TYPE_CODE, SWITCH_TYPE_CODE, SWITCH
 from .device import CozyLifeDevice, is_switch_bitmap
 from .tcp_client import DeviceCommandRejectedError
+from .utils import masked_identifier
 
 _LOGGER = logging.getLogger(__name__)
 _LOGGER.info('switch')
@@ -65,7 +66,6 @@ class CozyLifeSwitch(SwitchEntity):
         active_switches: list[CozyLifeSwitch] | None = None,
     ) -> None:
         """Keep the registered switch identity for both switches and motors."""
-        _LOGGER.info('__init__')
         self._device = device
         self._channel = channel
         self._active_switches = active_switches if active_switches is not None else []
@@ -162,6 +162,10 @@ class CozyLifeSwitch(SwitchEntity):
             self._apply_switch_value(self._active_switches[0]._switch_value)
         if self._state_updates_active:
             self._initial_query_complete = True
+            _LOGGER.debug(
+                'Switch added did=%r channel=%s available=%s',
+                masked_identifier(self._device.device_id), self._channel, self.available,
+            )
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop transport callbacks before Home Assistant removes the entity."""
