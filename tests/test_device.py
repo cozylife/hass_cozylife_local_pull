@@ -281,12 +281,18 @@ class DevicePlatformSetupTest(unittest.IsolatedAsyncioTestCase):
         for presets, channels in cases:
             with self.subTest(presets=presets):
                 client = RecordingClient()
+                client.device_id = "abcd1234"
                 client.product_presets = presets
                 device = CozyLifeDevice(client)
                 entities = await self.add_switches(device)
+                unique_ids = ["abcd1234"] + [f"abcd1234_switch_{n}" for n in channels]
                 self.assertEqual(
                     [entity.unique_id for entity in entities],
-                    ["device-1234"] + [f"device-1234_switch_{n}" for n in channels],
+                    unique_ids,
+                )
+                self.assertEqual(
+                    [entity.entity_id for entity in entities],
+                    [f"switch.{uid}" for uid in unique_ids] if channels else [None],
                 )
                 self.assertEqual(entities[0].name, "Test Socket 1234")
                 self.assertEqual(len({e.name for e in entities}), len(entities))

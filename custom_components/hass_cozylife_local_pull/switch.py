@@ -5,11 +5,12 @@ from collections.abc import Callable
 import logging
 from typing import Any
 
-from homeassistant.components.switch import SwitchEntity
+from homeassistant.components.switch import ENTITY_ID_FORMAT, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import slugify
 
 from . import register_device_callback
 from .const import MOTOR_TYPE_CODE, SWITCH_TYPE_CODE, SWITCH
@@ -81,6 +82,9 @@ class CozyLifeSwitch(SwitchEntity):
         if channel is not None:
             self._unique_id += f"_switch_{channel}"
             self._name += f" Switch {channel}"
+        if device.switch_mask:
+            # Suggest a stable default only. Home Assistant keeps registered entity IDs.
+            self.entity_id = ENTITY_ID_FORMAT.format(slugify(self._unique_id))
 
     def _apply_switch_value(self, value: int | None) -> None:
         """Keep the last on/off state when the device becomes unavailable."""
