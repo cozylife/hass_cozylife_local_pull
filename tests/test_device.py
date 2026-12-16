@@ -39,6 +39,14 @@ class RecordingClient:
     product_presets = {}
     last_state_sequence_number = 1700000000000
 
+    @property
+    def product(self):
+        """Expose the model returned by the device handshake."""
+        return self.device_type_code, {
+            "pid": "product-1234", "i": "icon", "n": self.device_model_name,
+            "dpid": self.dpid, "p_c_d": self.product_presets,
+        }
+
     def __init__(self) -> None:
         self.query_calls: list[list[int] | None] = []
         self.control_calls: list[dict[str, int]] = []
@@ -144,6 +152,31 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
         remove_callback()
         self.assertEqual(client.state_callbacks, [])
 
+    def test_product_capabilities_survive_reconnect_and_client_replacement(self) -> None:
+        """Only live operations follow the replacement transport."""
+        first = RecordingClient()
+        first.dpid = [1, 2]
+        first.product_presets = {"1": "3"}
+        device = CozyLifeDevice(first)
+        first.dpid.clear()
+        first.product_presets["1"] = "15"
+        first.device_model_name = "Revised"
+        self.assertEqual(device.dpid, [1, 2])
+        self.assertEqual(device.switch_mask, 3)
+        self.assertEqual(device.device_model_name, "Test Socket")
+
+        replacement = RecordingClient()
+        replacement.device_type_code = "01"
+        replacement.device_model_name = "Different"
+        replacement.dpid = [1, 4]
+        device.replace_client(replacement)
+        self.assertEqual(device.device_type_code, "00")
+        self.assertEqual(device.device_model_name, "Test Socket")
+        self.assertEqual(device.dpid, [1, 2])
+        self.assertEqual(device.switch_mask, 3)
+        self.assertEqual(device.query([1]), {"1": 255})
+        self.assertEqual(replacement.query_calls, [[1]])
+
     def test_replacing_client_moves_operations_and_state_subscription(self) -> None:
         """Existing entities follow a device when its transport changes."""
         first_client = RecordingClient()
@@ -218,7 +251,7 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
         register_device_callback(runtime, notified_devices.append)
 
         with patch.object(integration, "tcp_client", return_value=client):
-            integration._add_new_clients(runtime, ["192.0.2.10"], "en")
+            integration._add_new_clients(runtime, ["192.0.2.10"])
 
         self.assertEqual(runtime["devices"], {})
         self.assertEqual(notified_devices, [])

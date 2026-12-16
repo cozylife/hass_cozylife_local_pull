@@ -28,6 +28,14 @@ class DelayedTransport:
     product_presets = {}
     last_state_sequence_number = 1700000000000
 
+    @property
+    def product(self):
+        """Expose the model returned by the device handshake."""
+        return self.device_type_code, {
+            "pid": "product-1234", "i": "icon", "n": self.device_model_name,
+            "dpid": self.dpid, "p_c_d": self.product_presets,
+        }
+
     def __init__(
         self,
         ip: str = "192.0.2.10",
@@ -125,7 +133,7 @@ class DeviceRegistrationTest(unittest.TestCase):
         integration.register_device_callback(runtime, notified_devices.append)
 
         with patch.object(integration, "tcp_client", return_value=client):
-            integration._add_new_clients(runtime, [client.ip], "zh")
+            integration._add_new_clients(runtime, [client.ip])
 
         self.assertEqual(runtime["devices"], {})
         self.assertEqual(notified_devices, [])
@@ -140,8 +148,8 @@ class DeviceRegistrationTest(unittest.TestCase):
         runtime = make_runtime()
         created_clients = []
 
-        def create_client(ip: str, lang: str) -> DelayedTransport:
-            client = DelayedTransport(ip, lang, SWITCH_TYPE_CODE)
+        def create_client(ip: str, lookup_product) -> DelayedTransport:
+            client = DelayedTransport(ip, device_type_code=SWITCH_TYPE_CODE)
             created_clients.append(client)
             return client
 
@@ -149,7 +157,7 @@ class DeviceRegistrationTest(unittest.TestCase):
             integration, "tcp_client", side_effect=create_client
         ):
             integration._discover_new_clients(
-                runtime, "zh", ("192.0.2.10", "192.0.2.10")
+                runtime, ("192.0.2.10", "192.0.2.10")
             )
 
         self.assertEqual(len(created_clients), 1)
@@ -161,18 +169,18 @@ class DeviceRegistrationTest(unittest.TestCase):
         runtime = make_runtime()
         attempts = 0
 
-        def create_client(ip: str, lang: str) -> DelayedTransport:
+        def create_client(ip: str, lookup_product) -> DelayedTransport:
             nonlocal attempts
             attempts += 1
             if attempts == 1:
                 raise OSError("Injected construction failure")
-            return DelayedTransport(ip, lang, SWITCH_TYPE_CODE)
+            return DelayedTransport(ip, device_type_code=SWITCH_TYPE_CODE)
 
         with self.assertLogs(integration.__name__, level="ERROR"), patch.object(
             integration, "tcp_client", side_effect=create_client
         ):
-            integration._add_new_clients(runtime, ["192.0.2.10"], "en")
-            integration._add_new_clients(runtime, ["192.0.2.10"], "en")
+            integration._add_new_clients(runtime, ["192.0.2.10"])
+            integration._add_new_clients(runtime, ["192.0.2.10"])
 
         self.assertEqual(attempts, 2)
         self.assertEqual(runtime["known_ips"], {"192.0.2.10"})
@@ -221,14 +229,14 @@ class DeviceRegistrationTest(unittest.TestCase):
             "tcp_client",
             side_effect=[first_client, second_client],
         ):
-            integration._add_new_clients(runtime, [first_client.ip], "en")
+            integration._add_new_clients(runtime, [first_client.ip])
             device = runtime["devices"]["same-device"]
             remove_callback = device.add_state_callback(
                 lambda state, sequence_number: received_reports.append(
                     (state, sequence_number)
                 )
             )
-            integration._add_new_clients(runtime, [second_client.ip], "en")
+            integration._add_new_clients(runtime, [second_client.ip])
 
         first_client.report({"1": 0}, 1700000000001)
         second_client.report({"1": 255}, 1700000000002)
@@ -281,9 +289,9 @@ class DeviceRegistrationTest(unittest.TestCase):
             "close",
             side_effect=RuntimeError("Injected close failure"),
         ):
-            integration._add_new_clients(runtime, [first_client.ip], "en")
+            integration._add_new_clients(runtime, [first_client.ip])
             with self.assertLogs(integration.__name__, level="ERROR"):
-                integration._add_new_clients(runtime, [second_client.ip], "en")
+                integration._add_new_clients(runtime, [second_client.ip])
 
         self.assertEqual(runtime["tcp_client"], [second_client])
         self.assertEqual(runtime["ip"], [second_client.ip])
@@ -312,9 +320,9 @@ class DeviceRegistrationTest(unittest.TestCase):
             "tcp_client",
             side_effect=[first_client, second_client, third_client],
         ) as create_client:
-            integration._add_new_clients(runtime, [first_client.ip], "en")
-            integration._add_new_clients(runtime, [second_client.ip], "en")
-            integration._add_new_clients(runtime, [third_client.ip], "en")
+            integration._add_new_clients(runtime, [first_client.ip])
+            integration._add_new_clients(runtime, [second_client.ip])
+            integration._add_new_clients(runtime, [third_client.ip])
 
         self.assertEqual(create_client.call_count, 3)
         self.assertEqual(runtime["tcp_client"], [second_client, third_client])
@@ -353,7 +361,7 @@ class DeviceRegistrationTest(unittest.TestCase):
 
         integration.register_device_callback(runtime, callback)
         with patch.object(integration, "tcp_client") as create_client:
-            integration._add_new_clients(runtime, ["192.0.2.10"], "en")
+            integration._add_new_clients(runtime, ["192.0.2.10"])
 
         callback.assert_not_called()
         create_client.assert_not_called()
@@ -452,7 +460,7 @@ class DevicePlatformRegistrationTest(unittest.IsolatedAsyncioTestCase):
         runtime = make_runtime()
         client = DelayedTransport()
         with patch.object(integration, "tcp_client", return_value=client):
-            integration._add_new_clients(runtime, [client.ip], "en")
+            integration._add_new_clients(runtime, [client.ip])
 
         entities = []
         callback_thread_ids = []

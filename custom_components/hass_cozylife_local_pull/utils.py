@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from collections.abc import Callable
 from concurrent.futures import Future
 import json
 import threading
@@ -7,7 +8,9 @@ import requests
 import logging
 from .const import (
     API_DOMAIN,
-    LANG
+    LANG,
+    SWITCH,
+    SWITCH_TYPE_CODE,
 )
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,58 +36,11 @@ def get_sn() -> str:
     return str(int(round(time.time() * 1000)))
 
 
-# cache get_pid_list result for many calls
 _SUPPORTED_LANGUAGES = ('zh', 'en', 'es', 'pt', 'ja', 'ru', 'nl', 'ko', 'fr', 'de')
-_CACHE_PID: dict[str, list] = {}
-_CACHE_PID_LOCK = threading.Lock()
-_CACHE_PID_LOAD: dict[str, Future[list]] = {}
-
-
-def get_pid_list(lang='en') -> list:
-    """Return cached product metadata or share one in-flight load."""
-    if lang not in _SUPPORTED_LANGUAGES:
-        _LOGGER.info(f'not support lang={lang}, will set lang={LANG}')
-        lang = LANG
-
-    with _CACHE_PID_LOCK:
-        if lang in _CACHE_PID:
-            return _CACHE_PID[lang]
-        load = _CACHE_PID_LOAD.get(lang)
-        if load is None:
-            load = Future()
-            _CACHE_PID_LOAD[lang] = load
-            should_load = True
-        else:
-            should_load = False
-
-    if not should_load:
-        return load.result()
-
-    try:
-        fetched = _fetch_pid_list(lang)
-    except BaseException as err:
-        with _CACHE_PID_LOCK:
-            if _CACHE_PID_LOAD.get(lang) is load:
-                del _CACHE_PID_LOAD[lang]
-        load.set_exception(err)
-        raise
-
-    result = [] if fetched is None else fetched
-    with _CACHE_PID_LOCK:
-        if fetched is not None:
-            _CACHE_PID[lang] = fetched
-        if _CACHE_PID_LOAD.get(lang) is load:
-            del _CACHE_PID_LOAD[lang]
-    load.set_result(result)
-    return result
 
 
 def _fetch_pid_list(lang: str) -> list | None:
-    """
-    http://doc.doit/project-12/doc-95/
-    :param lang:
-    :return:
-    """
+    """Fetch the localized catalog without changing the current cache."""
     try:
         res = requests.get(f'https://{API_DOMAIN}/api/v2/device_product/model', {
             'lang': lang
@@ -94,31 +50,109 @@ def _fetch_pid_list(lang: str) -> list | None:
         return None
 
     if 200 != res.status_code:
-        _LOGGER.info('get_pid_list.result is none')
+        _LOGGER.info('Product request returned status %s', res.status_code)
         return None
     try:
         pid_list = json.loads(res.content)
     except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
-        _LOGGER.info('get_pid_list.result is not json')
+        _LOGGER.info('Could not decode product response')
         return None
 
     if not isinstance(pid_list, dict):
-        _LOGGER.info('get_pid_list.result has an invalid shape')
+        _LOGGER.info('Product response has an invalid shape')
         return None
 
-    if pid_list.get('ret') is None:
+    if pid_list.get('ret') != '1':
         return None
 
-    if '1' != pid_list['ret']:
+    if not isinstance(pid_list.get('info'), dict):
         return None
 
-    if pid_list.get('info') is None or type(pid_list.get('info')) is not dict:
+    if not isinstance(pid_list['info'].get('list'), list):
         return None
 
-    if pid_list['info'].get('list') is None or type(pid_list['info']['list']) is not list:
-        return None
+    return pid_list['info']['list']
 
-    product_list = pid_list['info']['list']
+
+Product = tuple[str, dict]
+REFRESH_INTERVAL_SECONDS = 24 * 60 * 60
+INITIAL_RETRY_SECONDS = 60
+
+
+def product_language(lang: str) -> str:
+    """Use the same supported language for storage and network requests."""
+    return lang if lang in _SUPPORTED_LANGUAGES else LANG
+
+
+class ProductCache:
+    """Share one localized catalog across all clients of a config entry."""
+
+    def __init__(
+        self,
+        lang: str,
+        saved: list | None = None,
+        save: Callable[[list], None] | None = None,
+    ) -> None:
+        self._lang = product_language(lang)
+        self._save = save
+        self._index = build_product_index(saved)
+        self._last_attempt: float | None = None
+        self._lock = threading.Lock()
+        self._load: Future[dict[str, Product]] | None = None
+
+    def get_product(self, product_id: str) -> Product | None:
+        """Only an unknown model may trigger a download on a handshake thread."""
+        with self._lock:
+            if product_id in self._index:
+                return self._index[product_id]
+
+            should_load = self._load is None
+            if should_load:
+                now = time.monotonic()
+                interval = REFRESH_INTERVAL_SECONDS if self._index else INITIAL_RETRY_SECONDS
+                if self._last_attempt is not None and now - self._last_attempt < interval:
+                    return None
+                self._last_attempt = now
+                self._load = Future()
+            load = self._load
+
+        # A concurrent handshake may need a different model from the same list.
+        if not should_load:
+            return load.result().get(product_id)
+
+        try:
+            products = _fetch_pid_list(self._lang)
+            index = build_product_index(products)
+        except BaseException as err:
+            with self._lock:
+                self._load = None
+            load.set_exception(err)
+            raise
+
+        with self._lock:
+            if index:
+                self._index = index
+            self._load = None
+        load.set_result(index)
+        if index and products and self._save is not None:
+            self._save(products)
+        return index.get(product_id)
+
+
+def switch_preset_value(value: object) -> int | None:
+    """A valid eight-bit preset need not declare multiple switch channels."""
+    if isinstance(value, str) and value.isdecimal() and len(value) <= 3:
+        value = int(value)
+    if type(value) is int and 0 <= value <= 255:
+        return value
+    return None
+
+
+def build_product_index(product_list: object) -> dict[str, Product]:
+    """Validate a complete catalog before replacing the last usable one."""
+    if not isinstance(product_list, list):
+        return {}
+    index = {}
     for category in product_list:
         if (
             not isinstance(category, dict)
@@ -126,13 +160,13 @@ def _fetch_pid_list(lang: str) -> list | None:
             or not category['c']
             or not isinstance(category.get('m'), list)
         ):
-            _LOGGER.info('get_pid_list.result has an invalid category')
-            return None
+            _LOGGER.info('Product response has an invalid category')
+            return {}
 
         for model in category['m']:
             if not isinstance(model, dict):
-                _LOGGER.info('get_pid_list.result has an invalid model')
-                return None
+                _LOGGER.info('Product response has an invalid model')
+                return {}
             if (
                 not isinstance(model.get('pid'), str)
                 or not model['pid']
@@ -143,7 +177,19 @@ def _fetch_pid_list(lang: str) -> list | None:
                 or not isinstance(model.get('dpid'), list)
                 or any(type(dpid) is not int for dpid in model['dpid'])
             ):
-                _LOGGER.info('get_pid_list.result has an invalid model')
-                return None
+                _LOGGER.info('Product response has an invalid model')
+                return {}
 
-    return product_list
+            if category['c'] == SWITCH_TYPE_CODE:
+                presets = model.get('p_c_d')
+                if presets is not None and (
+                    not isinstance(presets, dict)
+                    or (SWITCH in presets and switch_preset_value(presets[SWITCH]) is None)
+                ):
+                    _LOGGER.info('Invalid switch product preset')
+                    return {}
+
+            # The handshake used to stop at the first match in response order.
+            index.setdefault(model['pid'], (category['c'], model))
+
+    return index

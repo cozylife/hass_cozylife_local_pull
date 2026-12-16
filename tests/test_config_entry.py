@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from inspect import isawaitable
 from types import SimpleNamespace
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
@@ -68,11 +69,20 @@ class ReadyTransport:
     device_model_name = "Test Device"
     device_type_code = "00"
     dpid = [1, 2]
+    product_presets = {}
     last_state_sequence_number = 1700000000000
 
-    def __init__(self, ip: str, lang: str = "en") -> None:
+    @property
+    def product(self):
+        """Expose the model returned by the device handshake."""
+        return self.device_type_code, {
+            "pid": "product-1234", "i": "icon", "n": self.device_model_name,
+            "dpid": self.dpid, "p_c_d": self.product_presets,
+        }
+
+    def __init__(self, ip: str, lookup_product) -> None:
         self.ip = ip
-        self.lang = lang
+        self.lookup_product = lookup_product
         self.device_id = f"device-{ip}"
         self.closed = False
         self.stop_signaled = False
@@ -105,8 +115,8 @@ class ReadyTransport:
 class BlockingCloseTransport(ReadyTransport):
     """Hold client cleanup until the lifecycle test releases it."""
 
-    def __init__(self, ip: str, lang: str = "en") -> None:
-        super().__init__(ip, lang)
+    def __init__(self, ip: str, lookup_product) -> None:
+        super().__init__(ip, lookup_product)
         self.close_started = threading.Event()
         self.allow_close = threading.Event()
 
@@ -171,6 +181,15 @@ class RuntimeHomeAssistant:
         future = self.loop.run_in_executor(None, target, *args)
         self.executor_jobs.append(future)
         return future
+
+    def create_task(self, coroutine):
+        """Schedule a worker's persistence request on the event loop."""
+        self.loop.call_soon_threadsafe(self.async_create_task, coroutine)
+
+    async def async_wait_for_tasks(self) -> None:
+        """Allow queued thread callbacks to register their tasks before awaiting."""
+        await asyncio.sleep(0)
+        await asyncio.gather(*self.tasks)
 
     def async_create_task(self, coroutine, *, eager_start=False):
         """Start and retain one integration lifecycle task."""
@@ -248,6 +267,10 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         """Create a fresh runtime and cleanup observations for each test."""
         self.hass = RuntimeHomeAssistant()
+        self.store_factory = self.enterContext(patch.object(integration, "Store"))
+        self.store = self.store_factory.return_value
+        self.store.async_load = AsyncMock(return_value=None)
+        self.store.async_save = AsyncMock()
         self.entry = SimpleNamespace(
             data={"lang": "zh", "ip": ["192.0.2.20"]},
             runtime_data=None,
@@ -259,9 +282,9 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.discovery_interval = None
         self.discovery_options = None
 
-    def create_client(self, ip: str, lang: str = "en") -> ReadyTransport:
+    def create_client(self, ip: str, lookup_product) -> ReadyTransport:
         """Create and retain one complete transport double."""
-        client = self.client_type(ip, lang)
+        client = self.client_type(ip, lookup_product)
         self.clients.append(client)
         return client
 
@@ -294,6 +317,91 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
         ):
             return await async_setup_entry(self.hass, self.entry)
 
+    async def test_stored_products_are_available_before_discovery(self) -> None:
+        """A valid saved model requires no network access, even at startup."""
+        model = {"pid": "old", "i": "icon", "n": "Saved", "dpid": [1]}
+        self.store.async_load.return_value = [{"c": "00", "m": [model]}]
+        with patch("requests.get") as request:
+            self.assertTrue(await self.setup_entry())
+            lookup = self.clients[0].lookup_product
+            self.assertEqual(lookup("new-device", "old"), ("00", model))
+            request.assert_not_called()
+        self.store_factory.assert_called_once_with(
+            self.hass, 1, f"{DOMAIN}.products.zh",
+            atomic_writes=True, serialize_in_event_loop=False,
+        )
+        self.store.async_load.assert_awaited_once()
+        self.store.async_save.assert_not_awaited()
+
+    async def test_refresh_changes_new_devices_only_until_reload(self) -> None:
+        """Original capabilities survive catalog replacement and address changes."""
+        self.assertTrue(await self.setup_entry())
+        first, second = self.clients
+        old = first.product
+        new = {**old[1], "n": "Updated", "dpid": [1], "p_c_d": {"1": "15"}}
+        catalog = [{"c": "00", "m": [new]}]
+        response = Mock(status_code=200, content=json.dumps(
+            {"ret": "1", "info": {"list": catalog}}
+        ).encode())
+        with patch("requests.get", return_value=response) as request:
+            self.assertIsNone(await asyncio.to_thread(first.lookup_product, "other", "unknown"))
+            self.assertEqual(second.lookup_product(first.device_id, "product-1234"), old)
+            self.assertEqual(second.lookup_product("new", "product-1234"), ("00", new))
+            self.assertIsNone(second.lookup_product(first.device_id, "other-model"))
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args[1], {"lang": "zh"})
+            await self.hass.async_wait_for_tasks()
+            self.store.async_save.assert_awaited_once_with(catalog)
+
+            self.assertTrue(await integration.async_unload_entry(self.hass, self.entry))
+            self.store.async_load.return_value = catalog
+            self.entry.data["ip"] = []
+            with patch.object(integration, "get_ip", return_value=[]), patch.object(
+                integration, "async_track_time_interval", side_effect=self.track_interval
+            ):
+                self.assertTrue(await integration.async_setup_entry(self.hass, self.entry))
+            state = self.entry.runtime_data
+            self.assertEqual(integration._lookup_product(state, first.device_id, "product-1234"), ("00", new))
+            request.assert_called_once()
+            self.assertIsNone(await asyncio.to_thread(integration._lookup_product, state, "other", "unknown"))
+            self.assertEqual(request.call_count, 2)
+            await self.hass.async_wait_for_tasks()
+
+    async def test_registered_device_survives_removed_model_without_refresh(self) -> None:
+        """An existing identity never needs to consult the refreshed catalog."""
+        self.store.async_load.return_value = [
+            {"c": "01", "m": [{"pid": "other", "i": "icon", "n": "Light", "dpid": [1]}]}
+        ]
+        self.assertTrue(await self.setup_entry())
+        first, second = self.clients
+        with patch("requests.get") as request:
+            self.assertEqual(second.lookup_product(first.device_id, "product-1234"), first.product)
+            self.assertIsNone(second.lookup_product(first.device_id, "other"))
+            request.assert_not_called()
+
+    async def test_storage_errors_do_not_prevent_online_identification(self) -> None:
+        """A failed read or write cannot invalidate a successful download."""
+        self.store.async_load.side_effect = OSError("read failed")
+        self.store.async_save.side_effect = OSError("write failed")
+        self.entry.data["lang"] = "unsupported"
+        model = {"pid": "new", "i": "icon", "n": "New", "dpid": [1]}
+        catalog = [{"c": "00", "m": [model]}]
+        response = Mock(status_code=200, content=json.dumps(
+            {"ret": "1", "info": {"list": catalog}}
+        ).encode())
+        with self.assertLogs(integration.__name__, level="WARNING"), patch(
+            "requests.get", return_value=response
+        ) as request:
+            self.assertTrue(await self.setup_entry())
+            self.assertEqual(self.store_factory.call_args.args[2], f"{DOMAIN}.products.en")
+            lookup = self.clients[0].lookup_product
+            self.assertEqual(await asyncio.to_thread(lookup, "new-device", "new"), ("00", model))
+            await self.hass.async_wait_for_tasks()
+            self.store.async_save.assert_awaited_once_with(catalog)
+            self.assertEqual(lookup("another", "new"), ("00", model))
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args[1], {"lang": "en"})
+
     async def test_setup_discovers_sources_registers_devices_and_loads_platforms(
         self,
     ) -> None:
@@ -302,8 +410,8 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result)
         self.assertEqual(
-            [(client.ip, client.lang) for client in self.clients],
-            [("192.0.2.10", "zh"), ("192.0.2.20", "zh")],
+            [client.ip for client in self.clients],
+            ["192.0.2.10", "192.0.2.20"],
         )
         self.assertEqual(
             set(self.entry.runtime_data["devices"]),
@@ -352,13 +460,13 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
         for job_call in add_executor_job.call_args_list:
             self.assertIs(job_call.args[0], integration._discover_new_clients)
             self.assertIs(job_call.args[1], runtime)
-            self.assertEqual(job_call.args[2:], ("zh", ("192.0.2.20",)))
+            self.assertEqual(job_call.args[2:], (("192.0.2.20",),))
         self.assertEqual(
-            [(client.ip, client.lang) for client in self.clients],
+            [client.ip for client in self.clients],
             [
-                ("192.0.2.10", "zh"),
-                ("192.0.2.20", "zh"),
-                ("192.0.2.30", "zh"),
+                "192.0.2.10",
+                "192.0.2.20",
+                "192.0.2.30",
             ],
         )
         self.assertEqual(

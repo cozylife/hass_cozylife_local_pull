@@ -268,10 +268,16 @@ class ObservableRLock:
         self._lock.release()
 
 
-def _make_client(connection) -> tcp_client:
+def _lookup_product(device_id, product_id):
+    """Resolve only the product declared by the test device."""
+    model = VALID_PID_LIST[0]["m"][0]
+    return ("01", model) if model["pid"] == product_id else None
+
+
+def _make_client(connection, lookup=_lookup_product) -> tcp_client:
     """Create a transport client with production synchronization state."""
     with patch.object(tcp_client, "_reconnect"):
-        client = tcp_client("192.0.2.1")
+        client = tcp_client("192.0.2.1", lookup)
     client._connect = connection
     return client
 
@@ -287,16 +293,8 @@ class TransmissionControlProtocolMessageBoundaryTest(unittest.TestCase):
 
         client = _make_client(sock)
         client._device_id = str  # mirror the class-attribute default
-        client._pid = str
-        client._device_type_code = str
-        client._icon = str
-        client._device_model_name = str
-        client._dpid = []
 
         with patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value=VALID_INFO_RESPONSE["sn"],
         ):
@@ -312,16 +310,8 @@ class TransmissionControlProtocolMessageBoundaryTest(unittest.TestCase):
         }
         client = _make_client(MergedRecvSocket(_frame(response)))
         client._device_id = str
-        client._pid = str
-        client._device_type_code = str
-        client._icon = str
-        client._device_model_name = str
-        client._dpid = []
 
         with patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value=VALID_INFO_RESPONSE["sn"],
         ):
@@ -337,16 +327,8 @@ class TransmissionControlProtocolMessageBoundaryTest(unittest.TestCase):
         sock = SplitRecvSocket(full[:midpoint], full[midpoint:])
         client = _make_client(sock)
         client._device_id = str
-        client._pid = str
-        client._device_type_code = str
-        client._icon = str
-        client._device_model_name = str
-        client._dpid = []
 
         with patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value=VALID_INFO_RESPONSE["sn"],
         ), patch(
@@ -369,16 +351,8 @@ class TransmissionControlProtocolMessageBoundaryTest(unittest.TestCase):
 
         client = _make_client(sock)
         client._device_id = str
-        client._pid = str
-        client._device_type_code = str
-        client._icon = str
-        client._device_model_name = str
-        client._dpid = []
 
         with patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value=VALID_INFO_RESPONSE["sn"],
         ):
@@ -404,11 +378,6 @@ class TransmissionControlProtocolMessageBoundaryTest(unittest.TestCase):
                 )
                 client = _make_client(sock)
                 client._device_id = str
-                client._pid = str
-                client._device_type_code = str
-                client._icon = str
-                client._device_model_name = str
-                client._dpid = []
                 received_updates: list[tuple[dict, int]] = []
                 client.add_state_callback(
                     lambda state, sequence_number: received_updates.append(
@@ -417,9 +386,6 @@ class TransmissionControlProtocolMessageBoundaryTest(unittest.TestCase):
                 )
 
                 with patch(
-                    "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-                    return_value=VALID_PID_LIST,
-                ), patch(
                     "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
                     return_value=VALID_INFO_RESPONSE["sn"],
                 ):

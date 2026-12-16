@@ -429,10 +429,16 @@ class PausingStopEvent:
         return self._event.wait(timeout)
 
 
-def _make_client(connection) -> tcp_client:
+def _lookup_product(device_id, product_id):
+    """Resolve only the product declared by the test device."""
+    model = VALID_PID_LIST[0]["m"][0]
+    return ("01", model) if model["pid"] == product_id else None
+
+
+def _make_client(connection, lookup=_lookup_product) -> tcp_client:
     """Create a transport client without starting a network connection."""
     with patch.object(tcp_client, "_reconnect"):
-        client = tcp_client("192.0.2.1")
+        client = tcp_client("192.0.2.1", lookup)
     client._connect = connection
     return client
 
@@ -807,8 +813,8 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_client_buffers_are_instance_local_and_close_clears_them(self) -> None:
         """Connection lifecycle does not share or retain receive fragments."""
         with patch.object(tcp_client, "_reconnect"):
-            first = tcp_client("192.0.2.1")
-            second = tcp_client("192.0.2.2")
+            first = tcp_client("192.0.2.1", _lookup_product)
+            second = tcp_client("192.0.2.2", _lookup_product)
 
         first._receive_buffer = b"partial"
         self.assertEqual(second._receive_buffer, b"")
@@ -895,9 +901,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
             return_value=ready_socket,
-        ), patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
         ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
@@ -1118,10 +1121,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             CandidateSocket(_valid_device_information_response("1000"))
         )
 
-        with patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=[],
-        ), patch(
+        with patch.object(client, "_lookup_product", return_value=None), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ):
@@ -1134,20 +1134,13 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         )
 
         with patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             side_effect=["1000", "1001"],
         ):
             self.assertTrue(client._device_info())
             previous_identity = (
                 client._device_id,
-                client._pid,
-                client._device_type_code,
-                client._icon,
-                client._device_model_name,
-                client._dpid,
+                client.product,
             )
             client._connect = CandidateSocket(
                 b'{"cmd":2,"res":0,"sn":"1700000000001","msg":{"data":{"1":1}}}\r\n'
@@ -1165,11 +1158,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         self.assertEqual(
             (
                 client._device_id,
-                client._pid,
-                client._device_type_code,
-                client._icon,
-                client._device_model_name,
-                client._dpid,
+                client.product,
             ),
             previous_identity,
         )
@@ -1192,9 +1181,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
                 )
 
                 with patch(
-                    "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-                    return_value=VALID_PID_LIST,
-                ), patch(
                     "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
                     return_value="1000",
                 ):
@@ -1219,10 +1205,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
                     )
                 )
 
-                with patch(
-                    "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-                    return_value=VALID_PID_LIST,
-                ) as get_metadata, patch(
+                with patch.object(client, "_lookup_product", wraps=_lookup_product) as get_metadata, patch(
                     "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
                     return_value="1000",
                 ):
@@ -1230,23 +1213,19 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
 
                 get_metadata.assert_not_called()
 
-    def test_device_info_uses_configured_metadata_language(self) -> None:
-        """Reconnect metadata requests preserve the integration language."""
+    def test_device_info_looks_up_validated_identifiers(self) -> None:
+        """Resolve both device and product identifiers from the handshake."""
         client = _make_client(
             CandidateSocket(_valid_device_information_response("1000"))
         )
-        client._lang = "zh"
 
-        with patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ) as get_metadata, patch(
+        with patch.object(client, "_lookup_product", wraps=_lookup_product) as get_metadata, patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ):
             self.assertTrue(client._device_info())
 
-        get_metadata.assert_called_once_with("zh")
+        get_metadata.assert_called_once_with("device-1234", "product-1234")
 
     def test_device_info_rejects_protocol_errors_and_unmapped_products(self) -> None:
         """Readiness requires a successful info response and product mapping."""
@@ -1278,9 +1257,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
                 client = _make_client(CandidateSocket(response))
 
                 with patch(
-                    "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-                    return_value=VALID_PID_LIST,
-                ), patch(
                     "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
                     return_value="1000",
                 ):
@@ -1341,9 +1317,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             "custom_components.hass_cozylife_local_pull.tcp_client.time.sleep",
             return_value=None,
         ) as sleep, patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ):
@@ -1380,13 +1353,10 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
             side_effect=[original, other, restored],
         ), patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1700000000000",
         ):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
             self.assertEqual(client.device_id, "device-1234")
             client.add_state_callback(lambda state, sn: received.append((state, sn)))
             with patch.object(
@@ -1404,7 +1374,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_ready_callback_runs_once_after_handshake_outside_lock(self) -> None:
         """A successful handshake publishes readiness once without holding I/O."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         transaction_lock = TrackingRLock()
         client._io_lock = transaction_lock
         callback_clients: list[tcp_client] = []
@@ -1435,9 +1405,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
             side_effect=sockets,
         ), patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ):
@@ -1453,7 +1420,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         """Platform registration cannot miss an already completed handshake."""
         model = {**VALID_PID_LIST[0]["m"][0], "p_c_d": {"1": "15"}}
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         workers: list[DormantThread] = []
 
         def create_thread(*, target) -> DormantThread:
@@ -1469,10 +1436,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             return_value=CandidateSocket(
                 _valid_device_information_response("1000")
             ),
-        ), patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=[{"c": "00", "m": [model]}],
-        ), patch(
+        ), patch.object(client, "_lookup_product", return_value=("00", model)), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ):
@@ -1490,7 +1454,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_failing_ready_callback_does_not_block_other_callbacks(self) -> None:
         """A platform callback failure cannot invalidate a ready connection."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         callback_clients: list[tcp_client] = []
         register_callback = getattr(client, "add_ready_callback", None)
         self.assertTrue(callable(register_callback))
@@ -1515,9 +1479,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
             return_value=ready_socket,
         ), patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ), self.assertLogs(
@@ -1533,7 +1494,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_ready_callback_close_skips_remaining_callbacks(self) -> None:
         """Closing from one ready callback stops subsequent publication."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         callback_clients: list[tcp_client] = []
         client.add_ready_callback(lambda ready_client: ready_client.close())
         client.add_ready_callback(callback_clients.append)
@@ -1545,7 +1506,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_ready_callback_registered_after_close_is_discarded(self) -> None:
         """A closed client does not retain or invoke new ready callbacks."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         callback_clients: list[tcp_client] = []
 
         client.close()
@@ -1557,7 +1518,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_request_stop_rejects_ready_callback_before_cleanup(self) -> None:
         """A stop request closes callback registration before full cleanup."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         callback_clients: list[tcp_client] = []
 
         client.request_stop()
@@ -1570,7 +1531,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_signal_stop_does_not_wait_for_admitted_ready_callback(self) -> None:
         """Stop publication returns while an admitted callback is running."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         callback_started = threading.Event()
         allow_callback = threading.Event()
 
@@ -1800,9 +1761,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         ), patch.object(
             client, "_device_info", side_effect=pause_handshake
         ), patch(
-            "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-            return_value=VALID_PID_LIST,
-        ), patch(
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ):
@@ -1868,7 +1826,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_request_stop_waits_for_admitted_ready_callback(self) -> None:
         """Stop returns only after an admitted readiness callback completes."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         stop_event = PausingStopEvent(1)
         stop_waiting = threading.Event()
         stop_finished = threading.Event()
@@ -1933,9 +1891,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
                 return_value=valid_socket,
             ), patch(
-                "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-                return_value=VALID_PID_LIST,
-            ), patch(
                 "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
                 return_value="1000",
             ):
@@ -1990,9 +1945,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
                 side_effect=[first_socket, replacement_socket],
             ) as socket_factory, patch(
-                "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-                return_value=VALID_PID_LIST,
-            ), patch(
                 "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
                 side_effect=["1000", "1001", "1002"],
             ):
@@ -2055,9 +2007,6 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
                 "custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
                 side_effect=[first_socket, replacement_socket],
             ) as socket_factory, patch(
-                "custom_components.hass_cozylife_local_pull.tcp_client.get_pid_list",
-                return_value=VALID_PID_LIST,
-            ), patch(
                 "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
                 side_effect=["1000", "1001", "1002"],
             ):
@@ -2089,8 +2038,8 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
             "custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
             return_value="1000",
         ):
-            first = tcp_client("192.0.2.1")
-            second = tcp_client("192.0.2.2")
+            first = tcp_client("192.0.2.1", _lookup_product)
+            second = tcp_client("192.0.2.2", _lookup_product)
             first._connect = RecordingSocket()
             second._connect = RecordingSocket()
 
@@ -2107,7 +2056,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
     def test_request_sequence_advances_past_device_state_sequence(self) -> None:
         """A request remains newer than an accepted device state timestamp."""
         with patch.object(tcp_client, "_reconnect"):
-            client = tcp_client("192.0.2.1")
+            client = tcp_client("192.0.2.1", _lookup_product)
         client._last_state_sequence_number = 2000
 
         with patch(

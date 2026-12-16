@@ -6,8 +6,7 @@ import socket
 import time
 from typing import Callable, Optional, Union, Any
 import logging
-from .utils import get_pid_list, get_sn, masked_address, masked_identifier
-from .const import LANG
+from .utils import Product, get_sn, masked_address, masked_identifier
 import threading
 
 CMD_INFO = 0
@@ -48,17 +47,15 @@ class tcp_client(object):
     
     _device_id = str
     # _device_key = str
-    _pid = str
-    _device_type_code = str
-    _icon = str
-    _device_model_name = str
-    _dpid = []
+    product: Product
     _last_sequence_number: Optional[int] = None
-    
-    def __init__(self, ip, lang: str = LANG):
+
+    def __init__(
+        self, ip: str, lookup_product: Callable[[str, str], Product | None]
+    ) -> None:
+        """Resolve metadata through the config entry on every handshake."""
         self._ip = ip
-        self._lang = lang
-        self.product_presets: dict[str, object] = {}
+        self._lookup_product = lookup_product
         self._connect = None  # Initialize _connect as None
         self._connecting_socket = None
         self._receive_buffer = b''
@@ -516,16 +513,22 @@ class tcp_client(object):
         return True
     
     @property
+    def product_presets(self) -> dict:
+        """Expose optional presets only for models using a mapping."""
+        presets = self.product[1].get('p_c_d')
+        return presets if isinstance(presets, dict) else {}
+
+    @property
     def dpid(self):
-        return self._dpid
+        return self.product[1]['dpid']
     
     @property
     def device_model_name(self):
-        return self._device_model_name
+        return self.product[1]['n']
     
     @property
     def icon(self):
-        return self._icon
+        return self.product[1]['i']
 
     @property
     def last_state_sequence_number(self) -> int | None:
@@ -534,7 +537,7 @@ class tcp_client(object):
     
     @property
     def device_type_code(self) -> str:
-        return self._device_type_code
+        return self.product[0]
     
     @property
     def device_id(self):
@@ -647,27 +650,8 @@ class tcp_client(object):
             return False
 
         product_label = masked_identifier(product_id)
-        pid_list = get_pid_list(self._lang)
-        if not pid_list:
-            _LOGGER.info(
-                'No product metadata for %s did=%r pid=%r',
-                address, device_label, product_label,
-            )
-            return False
-
-        product_metadata = None
-        device_type_code = None
-        for item in pid_list:
-            for item1 in item['m']:
-                if item1['pid'] == product_id:
-                    product_metadata = item1
-                    device_type_code = item['c']
-                    break
-
-            if product_metadata is not None:
-                break
-
-        if product_metadata is None:
+        product = self._lookup_product(device_id, product_id)
+        if product is None:
             _LOGGER.info(
                 'Unmapped product for %s did=%r pid=%r',
                 address, device_label, product_label,
@@ -675,13 +659,7 @@ class tcp_client(object):
             return False
 
         self._device_id = device_id
-        self._pid = product_id
-        self._device_type_code = device_type_code
-        self._icon = product_metadata['i']
-        self._device_model_name = product_metadata['n']
-        self._dpid = product_metadata['dpid']
-        presets = product_metadata.get('p_c_d')
-        self.product_presets = presets if isinstance(presets, dict) else {}
+        self.product = product
 
         for response in pending_states:
             self._queue_state_response(response)
@@ -689,7 +667,7 @@ class tcp_client(object):
         
         _LOGGER.debug(
             'Handshake complete for %s did=%r pid=%r type=%r',
-            address, device_label, product_label, device_type_code,
+            address, device_label, product_label, self.device_type_code,
         )
         return True
     

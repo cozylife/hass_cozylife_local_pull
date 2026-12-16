@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from typing import TypeGuard
 
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN, SWITCH, SWITCH_TYPE_CODE
 from .tcp_client import tcp_client
+from .utils import Product, switch_preset_value
 
 
 def is_switch_bitmap(value: object) -> TypeGuard[int]:
@@ -34,44 +36,47 @@ class CozyLifeDevice:
     def __init__(self, client: tcp_client) -> None:
         """Capture stable identity after the transport handshake has completed."""
         self._client = client
+        self._device_id = client.device_id
+        # Only the transport changes on reconnect. Entity capabilities stay fixed
+        # until a new config entry load rebuilds the device from the catalog.
+        self.product: Product = deepcopy(client.product)
         self._state_subscriptions: list[_StateSubscription] = []
         self._device_info = DeviceInfo(
             identifiers={(DOMAIN, client.device_id)},
             manufacturer="CozyLife",
-            model=client.device_model_name,
-            name=f"{client.device_model_name} {client.device_id[-4:]}",
+            model=self.device_model_name,
+            name=f"{self.device_model_name} {client.device_id[-4:]}",
             serial_number=client.device_id,
         )
 
     @property
     def device_id(self) -> str:
         """Return the physical device identifier."""
-        return self._client.device_id
+        return self._device_id
 
     @property
     def device_model_name(self) -> str:
         """Return the localized product name."""
-        return self._client.device_model_name
+        return self.product[1]['n']
 
     @property
     def device_type_code(self) -> str:
         """Return the device category reported by product metadata."""
-        return self._client.device_type_code
+        return self.product[0]
 
     @property
     def dpid(self) -> list[int]:
         """Return the supported device data point identifiers."""
-        return self._client.dpid
+        return self.product[1]['dpid']
 
     @property
     def switch_mask(self) -> int:
         """Only a multi-bit product preset declares independent switch channels."""
         if self.device_type_code != SWITCH_TYPE_CODE or int(SWITCH) not in self.dpid:
             return 0
-        value = self._client.product_presets.get(SWITCH)
-        if isinstance(value, str) and value.isdecimal() and len(value) <= 3:
-            value = int(value)
-        if not is_switch_bitmap(value) or value.bit_count() < 2:
+        presets = self.product[1].get("p_c_d") or {}
+        value = switch_preset_value(presets.get(SWITCH))
+        if value is None or value.bit_count() < 2:
             return 0
         return value
 

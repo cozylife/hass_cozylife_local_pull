@@ -16,17 +16,108 @@ from custom_components.hass_cozylife_local_pull import utils
 TEST_TIMEOUT_SECONDS = 5
 
 
+def product(pid="product-1234", **fields):
+    """Build a complete model with optional product-specific fields."""
+    return {"pid": pid, "i": "icon", "n": "Socket", "dpid": [1, 2], **fields}
+
+
+def response_for(products):
+    """Encode an otherwise successful external response."""
+    body = {"ret": "1", "info": {"list": products}}
+    return Mock(status_code=200, content=json.dumps(body).encode())
+
+
+class ProductIndexTest(unittest.TestCase):
+    """Check the same catalog rules for local and downloaded data."""
+
+    def test_first_match_wins_across_categories(self) -> None:
+        first = product(n="First")
+        products = [
+            {"c": "00", "m": [first, product(n="Second")]},
+            {"c": "01", "m": [product(n="Third")]},
+        ]
+        self.assertEqual(utils.build_product_index(products), {"product-1234": ("00", first)})
+
+    def test_switch_presets_are_optional_and_allow_all_eight_bits(self) -> None:
+        models = [product(), product(p_c_d=None), product(p_c_d={}), product(p_c_d={"2": "60"})]
+        for value in (0, "0", "1", 4, "3", "15", 255, "255"):
+            models.append(product(p_c_d={"1": value}))
+        for model in models:
+            with self.subTest(model=model):
+                index = utils.build_product_index([{"c": "00", "m": [model]}])
+                self.assertEqual(index, {"product-1234": ("00", model)})
+
+    def test_invalid_switch_preset_rejects_whole_catalog(self) -> None:
+        presets = [[], "3", False, 0]
+        for value in (None, True, False, 3.0, "", " 3", "-1", -1, 256, "256", "0001", [], {}):
+            presets.append({"1": value})
+        for preset in presets:
+            with self.subTest(preset=preset):
+                models = [product(), product("bad", p_c_d=preset)]
+                self.assertFalse(utils.build_product_index([{"c": "00", "m": models}]))
+
+    def test_other_categories_keep_their_own_preset_formats(self) -> None:
+        model = product(p_c_d=[])
+        index = utils.build_product_index([{"c": "11", "m": [model]}])
+        self.assertEqual(index, {"product-1234": ("11", model)})
+
+
 class ProductMetadataTest(unittest.TestCase):
     """Verify external metadata failures preserve local integration startup."""
 
     def setUp(self) -> None:
-        """Isolate module caches while preserving their original objects."""
-        cache_patch = patch.object(utils, "_CACHE_PID", {})
-        cache_patch.start()
-        self.addCleanup(cache_patch.stop)
-        load_patch = patch.object(utils, "_CACHE_PID_LOAD", {})
-        load_patch.start()
-        self.addCleanup(load_patch.stop)
+        """Each integration load starts a fresh refresh interval."""
+        self.cache = utils.ProductCache("en")
+        clock = patch.object(utils.time, "monotonic", return_value=0)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+
+    def test_refresh_replaces_entire_catalog_and_limits_unknown_models(self) -> None:
+        old = product("old")
+        new = product("new")
+        latest = [{"c": "00", "m": [new]}]
+        save = Mock()
+        cache = utils.ProductCache("zh", [{"c": "00", "m": [old]}], save)
+        with patch.object(utils.requests, "get", return_value=response_for(latest)) as request:
+            self.assertEqual(cache.get_product("old"), ("00", old))
+            request.assert_not_called()
+            self.assertEqual(cache.get_product("new"), ("00", new))
+            save.assert_called_once_with(latest)
+            self.assertIsNone(cache.get_product("old"))
+            self.clock.return_value = 86399
+            self.assertIsNone(cache.get_product("unmapped"))
+            request.assert_called_once()
+            self.clock.return_value = 86400
+            self.assertEqual(cache.get_product("new"), ("00", new))
+            request.assert_called_once()
+            self.assertIsNone(cache.get_product("unmapped"))
+            self.assertEqual(request.call_count, 2)
+
+    def test_failed_refresh_preserves_saved_product_and_limits_reconnects(self) -> None:
+        old = product(p_c_d={"1": "15"})
+        saved = [{"c": "00", "m": [old]}]
+        invalid = [{"c": "00", "m": [product(p_c_d={"1": 256})]}]
+        for response in (
+            requests.ConnectionError(), Mock(status_code=503),
+            Mock(status_code=200, content=b'{"ret":"0"}'),
+            Mock(status_code=200, content=b"malformed"),
+            response_for([]), response_for([{"c": "00", "m": []}]), response_for(invalid),
+        ):
+            with self.subTest(response=response), patch.object(
+                utils.requests, "get", side_effect=[response, response_for(saved)]
+            ) as request:
+                self.clock.return_value = 0
+                save = Mock()
+                cache = utils.ProductCache("en", saved, save)
+                self.assertIsNone(cache.get_product("unknown"))
+                self.clock.return_value = 86399
+                self.assertIsNone(cache.get_product("another"))
+                self.assertEqual(cache.get_product("product-1234"), ("00", old))
+                request.assert_called_once()
+                save.assert_not_called()
+                self.clock.return_value = 86400
+                self.assertIsNone(cache.get_product("unknown"))
+                self.assertEqual(request.call_count, 2)
 
     def test_connection_failure_returns_empty_metadata(self) -> None:
         """A remote connection failure must not escape into integration setup."""
@@ -35,9 +126,9 @@ class ProductMetadataTest(unittest.TestCase):
             "get",
             side_effect=requests.ConnectionError("metadata service offline"),
         ):
-            result = utils.get_pid_list()
+            result = self.cache.get_product("product-1234")
 
-        self.assertEqual(result, [])
+        self.assertIsNone(result)
 
     def test_non_object_json_returns_empty_metadata(self) -> None:
         """Valid JSON with the wrong top-level type is treated as unavailable."""
@@ -47,29 +138,31 @@ class ProductMetadataTest(unittest.TestCase):
                 "get",
                 return_value=Mock(status_code=200, content=content),
             ):
-                self.assertEqual(utils.get_pid_list(), [])
+                self.assertIsNone(utils.ProductCache("en").get_product("product-1234"))
 
     def test_invalid_json_encoding_returns_empty_metadata(self) -> None:
         """Invalid response bytes follow the same unavailable-data contract."""
         response = Mock(status_code=200, content=b"\xff")
 
         with patch.object(utils.requests, "get", return_value=response):
-            self.assertEqual(utils.get_pid_list(), [])
+            self.assertIsNone(self.cache.get_product("product-1234"))
 
-    def test_successful_empty_metadata_is_cached(self) -> None:
-        """A valid empty product list is a successful cacheable response."""
-        response = Mock(
-            status_code=200,
-            content=json.dumps({"ret": "1", "info": {"list": []}}).encode(),
-        )
-
+    def test_empty_initial_response_is_retried_after_one_minute(self) -> None:
+        """An empty list must not prevent startup once the service recovers."""
+        model = product()
+        saved = [{"c": "00", "m": [model]}]
         with patch.object(
-            utils.requests, "get", return_value=response
+            utils.requests, "get", side_effect=[response_for([]), response_for(saved)]
         ) as request:
-            self.assertEqual(utils.get_pid_list(), [])
-            self.assertEqual(utils.get_pid_list(), [])
-
-        request.assert_called_once()
+            self.assertIsNone(self.cache.get_product("product-1234"))
+            self.clock.return_value = 59
+            self.assertIsNone(self.cache.get_product("different"))
+            request.assert_called_once()
+            self.clock.return_value = 60
+            self.assertEqual(self.cache.get_product("product-1234"), ("00", model))
+            self.clock.return_value = 120
+            self.assertIsNone(self.cache.get_product("unknown"))
+            self.assertEqual(request.call_count, 2)
 
     def test_metadata_request_uses_https(self) -> None:
         """Product metadata is retrieved through an encrypted connection."""
@@ -81,7 +174,7 @@ class ProductMetadataTest(unittest.TestCase):
         with patch.object(
             utils.requests, "get", return_value=response
         ) as request:
-            self.assertEqual(utils.get_pid_list("zh"), [])
+            self.assertIsNone(utils.ProductCache("zh").get_product("product-1234"))
 
         request.assert_called_once_with(
             f"https://{utils.API_DOMAIN}/api/v2/device_product/model",
@@ -107,21 +200,27 @@ class ProductMetadataTest(unittest.TestCase):
 
         for metadata in invalid_lists:
             with self.subTest(metadata=metadata):
-                utils._CACHE_PID.clear()
-                utils._CACHE_PID_LOAD.clear()
-                content = json.dumps(
-                    {"ret": "1", "info": {"list": metadata}}
-                ).encode()
-                with patch.object(
-                    utils.requests,
-                    "get",
-                    return_value=Mock(status_code=200, content=content),
-                ):
-                    result = utils.get_pid_list()
+                save = Mock()
+                cache = utils.ProductCache("en", save=save)
+                with patch.object(utils.requests, "get", return_value=response_for(metadata)):
+                    self.assertIsNone(cache.get_product("pid"))
+                save.assert_not_called()
 
-                self.assertEqual(result, [])
-                self.assertEqual(utils._CACHE_PID, {})
-                self.assertEqual(utils._CACHE_PID_LOAD, {})
+    def test_invalid_saved_catalog_uses_initial_load_policy(self) -> None:
+        """A bad preset on disk cannot block recovery or override valid data."""
+        bad = [{"c": "00", "m": [product(p_c_d={"1": "oops"})]}]
+        model = product(p_c_d={"1": "3"})
+        good = [{"c": "00", "m": [model]}]
+        save = Mock()
+        cache = utils.ProductCache("zh", bad, save)
+        with patch.object(
+            utils.requests, "get", side_effect=[response_for([]), response_for(good)]
+        ):
+            self.assertIsNone(cache.get_product("product-1234"))
+            save.assert_not_called()
+            self.clock.return_value = 60
+            self.assertEqual(cache.get_product("product-1234"), ("00", model))
+            save.assert_called_once_with(good)
 
     def test_concurrent_initial_load_uses_one_request(self) -> None:
         """Concurrent first callers share one complete metadata request."""
@@ -148,7 +247,7 @@ class ProductMetadataTest(unittest.TestCase):
         request_started = threading.Event()
         waiter_attached = threading.Event()
         allow_response = threading.Event()
-        results: queue.Queue[list] = queue.Queue()
+        results: queue.Queue[utils.Product | None] = queue.Queue()
         errors: queue.Queue[BaseException] = queue.Queue()
         timeout = 5
 
@@ -172,7 +271,7 @@ class ProductMetadataTest(unittest.TestCase):
         def load_metadata() -> None:
             try:
                 callers_ready.wait(timeout)
-                results.put(utils.get_pid_list())
+                results.put(self.cache.get_product("product-1234"))
             except BaseException as err:
                 errors.put(err)
 
@@ -201,7 +300,7 @@ class ProductMetadataTest(unittest.TestCase):
         self.assertTrue(errors.empty())
         self.assertTrue(all(not thread.is_alive() for thread in threads))
         self.assertEqual(request.call_count, 1)
-        self.assertEqual([results.get(), results.get()], [metadata, metadata])
+        self.assertEqual([results.get(), results.get()], [("01", metadata[0]["m"][0])] * 2)
 
     def test_concurrent_failure_is_shared_before_a_later_retry(self) -> None:
         """One failed load is shared while the next caller can retry."""
@@ -230,7 +329,7 @@ class ProductMetadataTest(unittest.TestCase):
         allow_failure = threading.Event()
         attempt_lock = threading.Lock()
         attempts = 0
-        results: queue.Queue[list] = queue.Queue()
+        results: queue.Queue[utils.Product | None] = queue.Queue()
         errors: queue.Queue[BaseException] = queue.Queue()
         timeout = 5
 
@@ -262,7 +361,7 @@ class ProductMetadataTest(unittest.TestCase):
         def load_metadata() -> None:
             try:
                 callers_ready.wait(timeout)
-                results.put(utils.get_pid_list())
+                results.put(self.cache.get_product("product-1234"))
             except BaseException as err:
                 errors.put(err)
 
@@ -293,15 +392,16 @@ class ProductMetadataTest(unittest.TestCase):
                 all(not thread.is_alive() for thread in threads)
             )
             self.assertEqual(request.call_count, 1)
-            self.assertEqual([results.get(), results.get()], [[], []])
+            self.assertEqual([results.get(), results.get()], [None, None])
 
-            self.assertEqual(utils.get_pid_list(), metadata)
+            self.clock.return_value = 60
+            self.assertEqual(self.cache.get_product("product-1234"), ("01", metadata[0]["m"][0]))
             self.assertEqual(request.call_count, 2)
 
-    def test_waiter_retry_starts_new_request_before_failed_owner_returns(
+    def test_waiter_cannot_retry_failed_load_before_interval(
         self,
     ) -> None:
-        """A waiter can retry as soon as a failed load is published."""
+        """A published failure also limits immediate retries from a waiting thread."""
         metadata = [
             {
                 "c": "01",
@@ -329,7 +429,7 @@ class ProductMetadataTest(unittest.TestCase):
         waiter_finished = threading.Event()
         attempt_lock = threading.Lock()
         attempts = 0
-        owner_results: queue.Queue[list] = queue.Queue()
+        owner_results: queue.Queue[utils.Product | None] = queue.Queue()
         waiter_results = []
         errors: queue.Queue[BaseException] = queue.Queue()
         timeout = 5
@@ -379,14 +479,14 @@ class ProductMetadataTest(unittest.TestCase):
 
         def load_owner() -> None:
             try:
-                owner_results.put(utils.get_pid_list())
+                owner_results.put(self.cache.get_product("product-1234"))
             except BaseException as err:
                 errors.put(err)
 
         def wait_and_retry() -> None:
             try:
-                waiter_results.append(utils.get_pid_list())
-                waiter_results.append(utils.get_pid_list())
+                waiter_results.append(self.cache.get_product("product-1234"))
+                waiter_results.append(self.cache.get_product("product-1234"))
             except BaseException as err:
                 errors.put(err)
             finally:
@@ -415,14 +515,14 @@ class ProductMetadataTest(unittest.TestCase):
         self.assertTrue(errors.empty())
         self.assertFalse(owner.is_alive())
         self.assertFalse(waiter.is_alive())
-        self.assertEqual(owner_results.get(), [])
-        self.assertEqual(waiter_results, [[], metadata])
-        self.assertEqual(request.call_count, 2)
+        self.assertIsNone(owner_results.get())
+        self.assertEqual(waiter_results, [None, None])
+        self.assertEqual(request.call_count, 1)
 
     def test_waiter_retry_starts_new_load_before_exception_owner_returns(
         self,
     ) -> None:
-        """A waiter can retry as soon as an exceptional load is published."""
+        """A waiter can retry an exceptional load after the refresh interval."""
         metadata = [
             {
                 "c": "01",
@@ -494,7 +594,7 @@ class ProductMetadataTest(unittest.TestCase):
 
         def load_owner() -> None:
             try:
-                utils.get_pid_list()
+                self.cache.get_product("product-1234")
             except BaseException as err:
                 owner_errors.put(err)
 
@@ -503,8 +603,9 @@ class ProductMetadataTest(unittest.TestCase):
                 with self.assertRaisesRegex(
                     RuntimeError, "Injected metadata loader failure"
                 ):
-                    utils.get_pid_list()
-                retry_results.append(utils.get_pid_list())
+                    self.cache.get_product("product-1234")
+                self.clock.return_value = 60
+                retry_results.append(self.cache.get_product("product-1234"))
             except BaseException as err:
                 waiter_errors.put(err)
             finally:
@@ -537,7 +638,7 @@ class ProductMetadataTest(unittest.TestCase):
         self.assertTrue(waiter_errors.empty())
         self.assertEqual(owner_errors.qsize(), 1)
         self.assertIsInstance(owner_errors.get(), RuntimeError)
-        self.assertEqual(retry_results, [metadata])
+        self.assertEqual(retry_results, [("01", metadata[0]["m"][0])])
         self.assertEqual(attempts, 2)
 
     def test_concurrent_languages_use_independent_loads(self) -> None:
@@ -558,6 +659,7 @@ class ProductMetadataTest(unittest.TestCase):
             ]
             for language, name in (("zh", "测试设备"), ("en", "Test Device"))
         }
+        caches = {language: utils.ProductCache(language) for language in metadata_by_language}
         request_lock = threading.Lock()
         requested_languages = []
         both_requests_started = threading.Event()
@@ -588,7 +690,7 @@ class ProductMetadataTest(unittest.TestCase):
 
         def load_metadata(language: str) -> None:
             try:
-                results[language] = utils.get_pid_list(language)
+                results[language] = caches[language].get_product("product-1234")
             except BaseException as err:
                 errors.put(err)
 
@@ -612,11 +714,15 @@ class ProductMetadataTest(unittest.TestCase):
             self.assertTrue(errors.empty())
             self.assertTrue(all(not thread.is_alive() for thread in threads))
             cached_results = {
-                language: utils.get_pid_list(language)
+                language: caches[language].get_product("product-1234")
                 for language in ("zh", "en")
             }
 
         self.assertCountEqual(requested_languages, ["zh", "en"])
         self.assertEqual(request.call_count, 2)
-        self.assertEqual(results, metadata_by_language)
-        self.assertEqual(cached_results, metadata_by_language)
+        expected = {
+            language: ("01", metadata[0]["m"][0])
+            for language, metadata in metadata_by_language.items()
+        }
+        self.assertEqual(results, expected)
+        self.assertEqual(cached_results, expected)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from functools import partial
 import logging
 import threading
 from typing import Callable
@@ -10,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry, SOURCE_IMPORT
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -19,7 +21,7 @@ from .const import (
 from .device import CozyLifeDevice
 from .udp_discover import get_ip
 from .tcp_client import tcp_client
-from .utils import masked_address, masked_identifier
+from .utils import Product, ProductCache, masked_address, masked_identifier, product_language
 
 
 DISCOVERY_INTERVAL = timedelta(seconds=60)
@@ -118,7 +120,21 @@ def _register_ready_device(state: dict, client: tcp_client) -> None:
             _LOGGER.exception('Device callback failed for %r', masked_identifier(device.device_id))
 
 
-def _add_new_clients(state: dict, ips: list[str], lang: str) -> None:
+def _lookup_product(state: dict, device_id: str, product_id: str) -> Product | None:
+    """Keep reconnects on their registered model, even after a catalog change."""
+    with state['lock']:
+        device = state['devices'].get(device_id)
+    if device is not None:
+        if device.product[1]['pid'] != product_id:
+            _LOGGER.info('Product identity mismatch for did=%r', masked_identifier(device_id))
+            return None
+        return device.product
+
+    # A catalog miss may need a network request. Never hold the device lock here.
+    return state['products'].get_product(product_id)
+
+
+def _add_new_clients(state: dict, ips: list[str]) -> None:
     """Create one client per new address and notify loaded platforms."""
     for ip in dict.fromkeys(ips):
         with state['lock']:
@@ -130,7 +146,7 @@ def _add_new_clients(state: dict, ips: list[str], lang: str) -> None:
 
         try:
             _LOGGER.debug('Creating connection for address=%s', masked_address(ip))
-            client = tcp_client(ip, lang=lang)
+            client = tcp_client(ip, partial(_lookup_product, state))
         except Exception:
             with state['lock']:
                 state['known_ips'].discard(ip)
@@ -156,26 +172,25 @@ def _add_new_clients(state: dict, ips: list[str], lang: str) -> None:
 
 
 def _discover_new_clients(
-    state: dict, lang: str, configured_ips: tuple[str, ...]
+    state: dict, configured_ips: tuple[str, ...]
 ) -> None:
     """Discover devices while participating in the shutdown barrier."""
     with state['discovery_lock']:
         with state['lock']:
             if state['stopped']:
                 return
-        _add_new_clients(state, [*get_ip(), *configured_ips], lang)
+        _add_new_clients(state, [*get_ip(), *configured_ips])
 
 
 def _schedule_periodic_discovery(
     hass: HomeAssistant,
     state: dict,
-    lang: str,
     configured_ips: tuple[str, ...],
 ) -> Callable[[], None]:
     """Schedule blocking discovery in Home Assistant's executor."""
     async def async_discover(_now) -> None:
         await hass.async_add_executor_job(
-            _discover_new_clients, state, lang, configured_ips
+            _discover_new_clients, state, configured_ips
         )
 
     return async_track_time_interval(
@@ -216,13 +231,40 @@ def _close_clients(state: dict) -> None:
             _LOGGER.exception('Failed to close client %s', client)
 
 
+async def _async_load_products(hass: HomeAssistant, lang: str) -> ProductCache:
+    """Restore only this language before any client can start a handshake."""
+    lang = product_language(lang)
+    store = Store(
+        hass, 1, f'{DOMAIN}.products.{lang}',
+        atomic_writes=True, serialize_in_event_loop=False,
+    )
+    try:
+        saved = await store.async_load()
+    except Exception:
+        _LOGGER.warning('Could not read the %s product cache', lang, exc_info=True)
+        saved = None
+
+    async def async_save(products: list) -> None:
+        """A storage error must not discard the usable in-memory catalog."""
+        try:
+            await store.async_save(products)
+        except Exception:
+            _LOGGER.exception('Could not save the %s product cache', lang)
+
+    def save(products: list) -> None:
+        # The handshake runs on a connection thread, Store runs on the event loop.
+        hass.create_task(async_save(products))
+
+    return ProductCache(lang, saved, save)
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> bool:
     """Own discovery, devices, and entity platforms for one imported entry."""
     configured_ips = tuple(entry.data.get('ip') or [])
-    lang = entry.data.get('lang') or LANG
     state = {
+        'products': await _async_load_products(hass, entry.data.get('lang') or LANG),
         'ip': [],
         'known_ips': set(),
         'tcp_client': [],
@@ -247,7 +289,7 @@ async def async_setup_entry(
             handle_stop,
         )
         await hass.async_add_executor_job(
-            _discover_new_clients, state, lang, configured_ips
+            _discover_new_clients, state, configured_ips
         )
         with state['lock']:
             if state['stopped']:
@@ -258,7 +300,7 @@ async def async_setup_entry(
             if state['stopped'] or hass.is_stopping:
                 return True
             state['cancel_discovery'] = _schedule_periodic_discovery(
-                hass, state, lang, configured_ips
+                hass, state, configured_ips
             )
         return True
     except Exception:
