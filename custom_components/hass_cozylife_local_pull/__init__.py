@@ -25,7 +25,7 @@ from .utils import Product, ProductCache, masked_address, masked_identifier, pro
 
 
 DISCOVERY_INTERVAL = timedelta(seconds=60)
-PLATFORMS = (Platform.LIGHT, Platform.SWITCH, Platform.NUMBER)
+PLATFORMS = (Platform.LIGHT, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR)
 _LOGGER = logging.getLogger(__name__)
 
 

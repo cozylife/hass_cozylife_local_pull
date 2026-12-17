@@ -422,7 +422,7 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
             [
                 (
                     self.entry,
-                    (Platform.LIGHT, Platform.SWITCH, Platform.NUMBER),
+                    (Platform.LIGHT, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR),
                 )
             ],
         )
@@ -502,7 +502,7 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
             [
                 (
                     self.entry,
-                    (Platform.LIGHT, Platform.SWITCH, Platform.NUMBER),
+                    (Platform.LIGHT, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR),
                 )
             ],
         )
