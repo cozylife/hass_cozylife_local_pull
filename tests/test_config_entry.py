@@ -247,6 +247,19 @@ class YamlConfigEntryImportTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(hass.tasks, [])
 
+    async def test_yaml_normalizes_discovery_and_requires_a_source(self) -> None:
+        """Quoted booleans and environment variables must disable broadcasts too."""
+        entry = SimpleNamespace()
+        hass = RecordingHomeAssistant([entry])
+        config = {"auto_discovery": "false", "ip": ["192.0.2.10"]}
+        self.assertTrue(await integration.async_setup(hass, {DOMAIN: config}))
+        self.assertIs(hass.config_entries.updated[0][1]["auto_discovery"], False)
+        for invalid in ({"auto_discovery": False}, {"auto_discovery": "invalid"}):
+            self.assertFalse(await integration.async_setup(hass, {DOMAIN: invalid}))
+        self.assertEqual(len(hass.config_entries.updated), 1)
+        self.assertTrue(await integration.async_setup(hass, {DOMAIN: None}))
+        self.assertEqual(hass.config_entries.updated[-1][1], {"lang": "en", "ip": []})
+
     async def test_setup_without_yaml_does_not_start_import(self) -> None:
         """A stored config entry can load without configuration YAML present."""
         async_setup = getattr(integration, "async_setup", None)
@@ -427,6 +440,38 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 )
             ],
         )
+
+    async def test_versions_refresh_after_reconnect_and_address_change(self) -> None:
+        """Only changed, present fields update the same registered device."""
+        self.entry.entry_id = "entry"
+        await self.setup_entry()
+        original = self.clients[0]
+        original.sw_version = "2.0"
+        original.hw_version = None
+        known = SimpleNamespace(
+            id="registered", identifiers={(DOMAIN, original.device_id)},
+            sw_version="1.0", hw_version="1.2",
+        )
+        with (
+            patch("homeassistant.helpers.device_registry.async_get") as registry,
+            patch("homeassistant.helpers.device_registry.async_entries_for_config_entry",
+                  return_value=[known]),
+        ):
+            update = registry.return_value.async_update_device
+            original.on_reconnect(original)
+            await asyncio.sleep(0)
+            update.assert_called_once_with("registered", sw_version="2.0")
+            known.sw_version = "2.0"
+            update.reset_mock()
+            original.on_reconnect(original)
+            await asyncio.sleep(0)
+            update.assert_not_called()
+            replacement = ReadyTransport("192.0.2.30", original.lookup_product)
+            replacement.device_id = original.device_id
+            replacement.hw_version = "1.3"
+            integration._register_ready_device(self.entry.runtime_data, replacement)
+            await asyncio.sleep(0)
+            update.assert_called_once_with("registered", hw_version="1.3")
 
     async def test_manual_only_never_broadcasts(self) -> None:
         """Manual addresses work across initial and scheduled discovery."""

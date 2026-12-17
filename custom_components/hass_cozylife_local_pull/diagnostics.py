@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .const import DOMAIN
+from .device import registered_devices
 from .utils import masked_address, masked_identifier
 
 
@@ -24,7 +24,7 @@ async def async_get_config_entry_diagnostics(
         discovered = state["discovered_ips"].copy()
         clients = dict(zip(state["ip"], state["tcp_client"], strict=True))
 
-    devices = dr.async_get(hass)
+    devices = registered_devices(dr.async_get(hass), entry.entry_id)
     counts = Counter(
         entity.device_id
         for entity in er.async_entries_for_config_entry(
@@ -37,7 +37,7 @@ async def async_get_config_entry_diagnostics(
     for address in sorted(configured | discovered | clients.keys()):
         client = clients.get(address)
         did = client.device_id if client else ""
-        device = devices.async_get_device(identifiers={(DOMAIN, did)}) if did else None
+        device = devices.get(did)
         targets.append(
             {
                 "address": masked_address(address),

@@ -1415,6 +1415,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         client._io_lock = transaction_lock
         callback_clients: list[tcp_client] = []
         callback_lock_depths: list[int] = []
+        client.on_reconnect = Mock()
         register_callback = getattr(client, "add_ready_callback", None)
         self.assertTrue(callable(register_callback))
         register_callback(
@@ -1451,6 +1452,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
 
         self.assertEqual(callback_clients, [client])
         self.assertEqual(callback_lock_depths, [0])
+        client.on_reconnect.assert_called_once_with(client)
 
     def test_ready_callback_registered_after_handshake_runs_immediately(self) -> None:
         """Platform registration cannot miss an already completed handshake."""

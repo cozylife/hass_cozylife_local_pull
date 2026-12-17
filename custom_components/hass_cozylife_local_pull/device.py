@@ -6,11 +6,31 @@ from collections.abc import Callable
 from copy import deepcopy
 from typing import TypeGuard
 
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN, SWITCH, SWITCH_TYPE_CODE
 from .tcp_client import tcp_client
 from .utils import Product, switch_preset_value
+
+
+def registered_devices(registry: dr.DeviceRegistry, entry_id: str) -> dict[str, dr.DeviceEntry]:
+    """Resolve identifiers only among devices owned by this config entry."""
+    return {
+        identifier: device
+        for device in dr.async_entries_for_config_entry(registry, entry_id)
+        for domain, identifier in device.identifiers
+        if domain == DOMAIN
+    }
+
+
+def reported_versions(client: tcp_client) -> dict[str, str]:
+    """Omit unreported fields to preserve previously registered versions."""
+    return {
+        field: value.strip()
+        for field in ("sw_version", "hw_version")
+        if isinstance(value := getattr(client, field, None), str) and value.strip()
+    }
 
 
 def is_switch_bitmap(value: object) -> TypeGuard[int]:
@@ -41,20 +61,6 @@ class CozyLifeDevice:
         # until a new config entry load rebuilds the device from the catalog.
         self.product: Product = deepcopy(client.product)
         self._state_subscriptions: list[_StateSubscription] = []
-        # Omitting an unreported version preserves existing registry metadata.
-        versions = {
-            field: value.strip()
-            for field in ("sw_version", "hw_version")
-            if isinstance(value := getattr(client, field, None), str) and value.strip()
-        }
-        self._device_info = DeviceInfo(
-            identifiers={(DOMAIN, client.device_id)},
-            manufacturer="CozyLife",
-            model=self.device_model_name,
-            name=f"{self.device_model_name} {client.device_id[-4:]}",
-            serial_number=client.device_id,
-            **versions,
-        )
 
     @property
     def device_id(self) -> str:
@@ -95,7 +101,14 @@ class CozyLifeDevice:
     @property
     def device_info(self) -> DeviceInfo:
         """Return metadata used to group this device's entities."""
-        return self._device_info
+        return DeviceInfo(
+            identifiers={(DOMAIN, self.device_id)},
+            manufacturer="CozyLife",
+            model=self.device_model_name,
+            name=f"{self.device_model_name} {self.device_id[-4:]}",
+            serial_number=self.device_id,
+            **reported_versions(self._client),
+        )
 
     def replace_client(self, client: tcp_client) -> tcp_client | None:
         """Switch transport while preserving existing entity subscriptions."""

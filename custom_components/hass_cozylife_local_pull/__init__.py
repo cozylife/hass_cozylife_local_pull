@@ -10,15 +10,17 @@ from typing import Callable
 from homeassistant.config_entries import ConfigEntry, SOURCE_IMPORT
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
+import voluptuous as vol
 
 from .const import (
     DOMAIN,
     LANG
 )
-from .device import CozyLifeDevice
+from .device import CozyLifeDevice, registered_devices, reported_versions
 from .udp_discover import get_ip
 from .tcp_client import tcp_client
 from .utils import Product, ProductCache, masked_address, masked_identifier, product_language
@@ -31,18 +33,25 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Import current YAML settings before Home Assistant loads config entries."""
-    domain_config = config.get(DOMAIN)
     # Entry source records its origin, not whether YAML still manages it.
-    hass.data[DOMAIN] = {"yaml_managed": domain_config is not None}
-    if domain_config is None:
+    hass.data[DOMAIN] = {"yaml_managed": DOMAIN in config}
+    if DOMAIN not in config:
         return True
 
+    domain_config = config[DOMAIN] or {}
     entry_data = {
         'lang': domain_config.get('lang') or LANG,
         'ip': list(domain_config.get('ip') or []),
     }
     if "auto_discovery" in domain_config:
-        entry_data["auto_discovery"] = domain_config["auto_discovery"]
+        try:
+            entry_data["auto_discovery"] = cv.boolean(domain_config["auto_discovery"])
+        except vol.Invalid:
+            _LOGGER.error("Invalid auto_discovery value in configuration.yaml")
+            return False
+        if not entry_data["auto_discovery"] and not entry_data["ip"]:
+            _LOGGER.error("At least one address is required when discovery is disabled")
+            return False
     entries = hass.config_entries.async_entries(DOMAIN)
     if entries:
         hass.config_entries.async_update_entry(entries[0], data=entry_data)
@@ -84,6 +93,7 @@ def _register_ready_device(state: dict, client: tcp_client) -> None:
     with state['lock']:
         if state['stopped']:
             return
+        client.on_reconnect = state.get('sync_versions')
         existing_device = state['devices'].get(client.device_id)
         if existing_device is not None:
             callbacks = []
@@ -96,6 +106,8 @@ def _register_ready_device(state: dict, client: tcp_client) -> None:
         replaced_client = existing_device.replace_client(client)
         if replaced_client is None:
             return
+        if client.on_reconnect:
+            client.on_reconnect(client)
         _LOGGER.debug('Replaced connection for existing did=%r', masked_identifier(client.device_id))
 
         with state['lock']:
@@ -269,6 +281,21 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> bool:
     """Own discovery, devices, and entity platforms for one imported entry."""
+    def sync_versions(client: tcp_client) -> None:
+        """Update the existing registry entry after a verified reconnect or address change."""
+        if state["stopped"]:
+            return
+        registry = dr.async_get(hass)
+        device = registered_devices(registry, entry.entry_id).get(client.device_id)
+        if device is None:
+            return
+        changes = {
+            field: value for field, value in reported_versions(client).items()
+            if getattr(device, field) != value
+        }
+        if changes:
+            registry.async_update_device(device.id, **changes)
+
     configured_ips = tuple(entry.data.get('ip') or [])
     state = {
         'products': await _async_load_products(hass, entry.data.get('lang') or LANG),
@@ -276,6 +303,7 @@ async def async_setup_entry(
         'known_ips': set(),
         'auto_discovery': entry.data.get('auto_discovery', True),
         'discovered_ips': set(),
+        'sync_versions': partial(hass.loop.call_soon_threadsafe, sync_versions),
         'tcp_client': [],
         'devices': {},
         'device_callbacks': [],

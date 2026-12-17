@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from custom_components.hass_cozylife_local_pull import diagnostics
+from custom_components.hass_cozylife_local_pull.const import DOMAIN
 
 
 class DiscoveryDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
@@ -33,15 +34,18 @@ class DiscoveryDiagnosticsTest(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(device_id=key) for key in ("reg-id", "reg-id", "other")
         ]
         with (
-            patch.object(diagnostics.dr, "async_get") as devices,
+            patch("homeassistant.helpers.device_registry.async_get"),
+            patch(
+                "homeassistant.helpers.device_registry.async_entries_for_config_entry"
+            ) as devices,
             patch.object(diagnostics.er, "async_get"),
             patch.object(
                 diagnostics.er, "async_entries_for_config_entry", return_value=entities
             ),
         ):
-            devices.return_value.async_get_device.return_value = SimpleNamespace(
-                id="reg-id"
-            )
+            devices.return_value = [
+                SimpleNamespace(id="reg-id", identifiers={(DOMAIN, ready.device_id)})
+            ]
             data = await diagnostics.async_get_config_entry_diagnostics(None, entry)
             first, second = data["targets"]
             self.assertTrue(first["discovery_reply"])

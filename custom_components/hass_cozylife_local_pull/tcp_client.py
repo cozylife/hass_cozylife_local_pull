@@ -75,6 +75,7 @@ class tcp_client(object):
         self._last_sequence_number = None
         self._last_state_sequence_number: int | None = None
         self._ready = False
+        self.on_reconnect: Callable[["tcp_client"], None] | None = None
         self._ready_callbacks: list[Callable[["tcp_client"], None]] = []
         self._state_callbacks: list[Callable[[dict, int], None]] = []
         self._state_report_queue: deque[tuple[dict, int]] = deque()
@@ -183,12 +184,15 @@ class tcp_client(object):
         self._run_ready_callback(callback)
 
     def _publish_ready(self) -> None:
-        """Publish first readiness outside the network transaction lock."""
+        """Notify reconnects without repeating first-time platform registration."""
         with self._io_lock:
-            if self._stop_event.is_set() or self._ready:
+            if self._stop_event.is_set():
                 return
-            self._ready = True
-            callbacks, self._ready_callbacks = self._ready_callbacks, []
+            if self._ready:
+                callbacks = [self.on_reconnect] if self.on_reconnect else []
+            else:
+                self._ready = True
+                callbacks, self._ready_callbacks = self._ready_callbacks, []
 
         for callback in callbacks:
             self._run_ready_callback(callback)
@@ -399,13 +403,14 @@ class tcp_client(object):
                 should_reconnect = False
                 with self._io_lock:
                     if self._connect is connection:
-                        _LOGGER.info(
-                            'State listener failed for %s: %s',
-                            masked_address(self._ip), err,
-                        )
                         self._close_connection()
                         should_reconnect = not self._stop_event.is_set()
                 if should_reconnect:
+                    # Reload deliberately interrupts the socket to wake the listener.
+                    _LOGGER.info(
+                        'State listener failed for %s: %s',
+                        masked_address(self._ip), err,
+                    )
                     self._reconnect()
             finally:
                 with self._lifecycle_lock:
