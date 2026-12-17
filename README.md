@@ -39,20 +39,6 @@ Home Assistant needs internet access to download product information for the fir
 
 The integration scans at startup and every **60 seconds** thereafter. Newly connected devices can appear on the next scan. If broadcasts cannot reach a device, uncomment both address lines, replace the example address with the device's local address and restart Home Assistant to apply the configuration. Listed addresses supplement automatic discovery.
 
-## Optional countdown history settings
-
-While a countdown is active, the integration updates the remaining time every second. To skip these updates in [Recorder](https://www.home-assistant.io/integrations/recorder/), add both patterns to `configuration.yaml`. If you already have a `recorder:` section, merge the patterns into its exclusion list.
-
-```yaml
-recorder:
-  exclude:
-    entity_globs:
-      - number.*_countdown
-      - number.*_countdown_1
-```
-
-The first pattern covers the default names for lights and motors. The second covers switches and plugs. These patterns apply to **all** matching number entities across integrations. To exclude only specific or renamed entities, list their exact entity identifiers under `recorder.exclude.entities`.
-
 ## Troubleshooting
 
 - **Integration missing** — Check the manifest path and the indentation in `configuration.yaml`. This integration reads its settings from that file.

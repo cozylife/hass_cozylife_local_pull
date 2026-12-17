@@ -39,20 +39,6 @@
 
 集成在启动时自动发现设备，之后每 **60 秒**扫描一次。新设备联网后，等待下一轮扫描即可。如果广播无法到达设备，取消示例中两行地址配置的注释，将示例地址替换为设备的局域网地址，重启 Home Assistant 使配置生效。手动指定地址后，自动发现仍然有效。
 
-## 排除倒计时历史记录（可选）
-
-倒计时运行期间，集成每秒更新一次剩余时间。如果不需要 [Recorder（历史记录组件）](https://www.home-assistant.io/integrations/recorder/) 保存这些变化，可将以下规则加入 `configuration.yaml`。已有 `recorder:` 配置时，将两条规则合并到现有排除列表中。
-
-```yaml
-recorder:
-  exclude:
-    entity_globs:
-      - number.*_countdown
-      - number.*_countdown_1
-```
-
-第一条匹配灯具和电机的默认倒计时实体，第二条匹配开关和插座的默认倒计时实体。规则对**所有集成**中名称匹配的数值实体都生效。如果只想排除指定实体，或已修改实体标识，请在 `recorder.exclude.entities` 中填写实际的完整实体标识。
-
 ## 常见问题与日志
 
 - **找不到集成**时，检查 `manifest.json` 的路径和 `configuration.yaml` 的缩进。本集成从该文件读取配置。
