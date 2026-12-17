@@ -44,6 +44,7 @@ import logging
 _LOGGER = logging.getLogger(__name__)
 _LOGGER.info(__name__)
 _DEVICE_BRIGHTNESS_RANGE: Final = (10, 1000)
+_DEVICE_COLOR_TEMP_MAX: Final = 1000
 
 
 async def async_setup_entry(
@@ -175,18 +176,18 @@ class CozyLifeLight(LightEntity):
                 int(self._state[SAT] / 10),
             )
 
-        has_color_temperature = (
-            ColorMode.COLOR_TEMP in self._attr_supported_color_modes
-            and TEMP in self._state
-            and self._state[TEMP] != 65535
-        )
+        temperature = self._state.get(TEMP)
         self._attr_color_temp_kelvin = None
-        if has_color_temperature:
-            color_temp_mired = 500 - int(self._state[TEMP] / 2)
-            if color_temp_mired > 0:
-                self._attr_color_temp_kelvin = (
-                    color_util.color_temperature_mired_to_kelvin(color_temp_mired)
-                )
+        if (
+            ColorMode.COLOR_TEMP in self._attr_supported_color_modes
+            and temperature is not None
+            and 0 <= temperature <= _DEVICE_COLOR_TEMP_MAX
+        ):
+            # Map the full warm-to-cold range onto the entity's Kelvin limits.
+            span = self.max_color_temp_kelvin - self.min_color_temp_kelvin
+            self._attr_color_temp_kelvin = self.min_color_temp_kelvin + round(
+                temperature * span / _DEVICE_COLOR_TEMP_MAX
+            )
 
         color_modes = self._attr_supported_color_modes & {
             ColorMode.COLOR_TEMP,
@@ -314,7 +315,6 @@ class CozyLifeLight(LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the light without changing state from a worker thread."""
         brightness = kwargs.get(ATTR_BRIGHTNESS)
-        # The existing device mapping uses 153..500 mired.
         color_temp_kelvin = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
         # tuple
         hs_color = kwargs.get(ATTR_HS_COLOR)
@@ -344,10 +344,9 @@ class CozyLifeLight(LightEntity):
             payload['6'] = int(hs_color[1] * 10)
         
         if color_temp_kelvin is not None:
-            color_temp_mired = color_util.color_temperature_kelvin_to_mired(
-                color_temp_kelvin
-            )
-            payload['3'] = 1000 - color_temp_mired * 2
+            span = self.max_color_temp_kelvin - self.min_color_temp_kelvin
+            offset = min(span, max(0, color_temp_kelvin - self.min_color_temp_kelvin))
+            payload[TEMP] = round(offset * _DEVICE_COLOR_TEMP_MAX / span)
         
         await self._async_control(payload)
 

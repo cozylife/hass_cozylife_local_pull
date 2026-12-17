@@ -326,7 +326,7 @@ class LightColorModeTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(entity, "async_write_ha_state"):
             await entity.async_turn_on(
-                **{light.ATTR_COLOR_TEMP_KELVIN: 2857}
+                **{light.ATTR_COLOR_TEMP_KELVIN: 3360}
             )
             self.assertEqual(entity.color_mode, light.ColorMode.HS)
 
@@ -384,7 +384,7 @@ class LightColorModeTest(unittest.IsolatedAsyncioTestCase):
             await entity.async_update()
         self.assertTrue(entity.available)
         self.assertEqual(entity.hs_color, (120, 50))
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
 
     def test_partial_hs_state_does_not_raise(self) -> None:
@@ -494,7 +494,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
         self.assertEqual(entity.hs_color, (240, 75))
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
 
     async def test_equal_sequence_reports_merge_light_color(self) -> None:
         """Same-millisecond hue and saturation reports form one color state."""
@@ -518,7 +518,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
             loop.drain()
 
         self.assertEqual(entity.hs_color, (240, 75))
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
         self.assertEqual(write_state.call_count, 2)
 
@@ -543,7 +543,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
             loop.drain()
 
         self.assertEqual(entity.hs_color, (240, 75))
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
         write_state.assert_called_once_with()
 
@@ -581,7 +581,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
             client.report({"3": 300, "5": 65535, "6": 65535})
 
         self.assertIsNone(entity.hs_color)
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
         self.assertEqual(entity.color_mode, light.ColorMode.COLOR_TEMP)
         write_state.assert_called_once_with()
 
@@ -604,7 +604,7 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entity.hs_color, (240, 75))
         self.assertIn("5", entity._state)
         self.assertIn("6", entity._state)
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
         write_state.assert_called_once_with()
 
@@ -625,13 +625,13 @@ class LightActiveReportTest(unittest.IsolatedAsyncioTestCase):
             client.report({"5": 240})
             self.assertEqual(entity.color_mode, light.ColorMode.COLOR_TEMP)
             self.assertIsNone(entity.hs_color)
-            self.assertEqual(entity.color_temp_kelvin, 2857)
+            self.assertEqual(entity.color_temp_kelvin, 3360)
 
             client.report({"6": 750})
 
         self.assertEqual(entity.color_mode, light.ColorMode.HS)
         self.assertEqual(entity.hs_color, (240, 75))
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
         self.assertIn("3", entity._state)
         self.assertEqual(write_state.call_count, 2)
 
@@ -904,7 +904,7 @@ class LightColorTemperatureTest(unittest.IsolatedAsyncioTestCase):
         )
         entity.update()
 
-        self.assertEqual(entity.color_temp_kelvin, 2857)
+        self.assertEqual(entity.color_temp_kelvin, 3360)
 
     async def test_kelvin_control_is_converted_to_device_value(self) -> None:
         """A Kelvin service value is converted to the device temperature value."""
@@ -923,11 +923,11 @@ class LightColorTemperatureTest(unittest.IsolatedAsyncioTestCase):
                 **{light.ATTR_COLOR_TEMP_KELVIN: 4000}
             )
 
-        self.assertEqual(client.last_payload, {"1": 1, "2": 0, "3": 500})
+        self.assertEqual(client.last_payload, {"1": 1, "2": 0, "3": 441})
         self.assertEqual(entity.color_temp_kelvin, 4000)
 
-    async def test_kelvin_control_rounds_device_value_to_integer(self) -> None:
-        """A non-even Kelvin conversion sends an integer device value."""
+    async def test_kelvin_control_covers_the_full_device_range(self) -> None:
+        """Both white endpoints and intermediate values reach the device."""
         light = importlib.import_module(
             "custom_components.hass_cozylife_local_pull.light"
         )
@@ -937,24 +937,47 @@ class LightColorTemperatureTest(unittest.IsolatedAsyncioTestCase):
         entity = light.CozyLifeLight(client)
         entity.hass = FakeHomeAssistant(asyncio.get_running_loop())
 
-        await entity.async_turn_on(**{light.ATTR_COLOR_TEMP_KELVIN: 3000})
+        for kelvin, value in ((2000, 0), (3000, 221), (4268, 500), (6535, 1000)):
+            with self.subTest(kelvin=kelvin):
+                await entity.async_turn_on(**{light.ATTR_COLOR_TEMP_KELVIN: kelvin})
+                self.assertEqual(client.last_payload, {"1": 1, "2": 0, "3": value})
+                self.assertIsInstance(client.last_payload["3"], int)
 
-        self.assertEqual(client.last_payload, {"1": 1, "2": 0, "3": 334})
-        self.assertIsInstance(client.last_payload["3"], int)
+    def test_white_reports_cover_the_full_kelvin_range(self) -> None:
+        """White reports cover both endpoints and the former overflow boundary."""
+        light = importlib.import_module(
+            "custom_components.hass_cozylife_local_pull.light"
+        )
+        for value, kelvin in (
+            (0, 2000),
+            (500, 4268),
+            (695, 5152),
+            (696, 5156),
+            (999, 6530),
+            (1000, 6535),
+        ):
+            with self.subTest(value=value):
+                client = FakeTcpClient(
+                    [1, 2, 3, 4, 5, 6],
+                    {"1": 1, "2": 0, "3": value, "4": 1000, "5": 65535, "6": 65535},
+                )
+                entity = light.CozyLifeLight(client)
+                entity.update()
+
+                self.assertEqual(entity.color_mode, light.ColorMode.COLOR_TEMP)
+                self.assertEqual(entity.color_temp_kelvin, kelvin)
+                self.assertIsNone(entity.hs_color)
 
     def test_invalid_device_temperature_is_reported_as_unknown(self) -> None:
-        """A non-positive mired value does not break entity state refresh."""
+        """The protocol uses 65535 to indicate that white temperature is unset."""
         light = importlib.import_module(
             "custom_components.hass_cozylife_local_pull.light"
         )
 
-        try:
-            entity = light.CozyLifeLight(
-                FakeTcpClient([1, 3, 4], {"1": 0, "3": 1000, "4": 0})
-            )
-            entity.update()
-        except ZeroDivisionError as err:
-            self.fail(f"Invalid device temperature caused division by zero: {err}")
+        entity = light.CozyLifeLight(
+            FakeTcpClient([1, 3, 4], {"1": 0, "3": 65535, "4": 0})
+        )
+        entity.update()
 
         self.assertIsNone(entity.color_temp_kelvin)
         self.assertIsNone(entity.color_mode)
