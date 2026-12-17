@@ -1,8 +1,37 @@
 {
   "title": "CozyLife local",
   "config": {
+    "step": {
+      "user": {
+        "title": "CozyLife local",
+        "data": {
+          "lang": "Product name language",
+          "auto_discovery": "Automatically discover local devices",
+          "ip": "Manual device addresses"
+        },
+        "data_description": {
+          "ip": "Enter IPv4 addresses separated by commas or newlines. Provide at least one address when automatic discovery is off."
+        }
+      },
+      "reconfigure": {
+        "title": "CozyLife local",
+        "data": {
+          "lang": "Product name language",
+          "auto_discovery": "Automatically discover local devices",
+          "ip": "Manual device addresses"
+        },
+        "data_description": {
+          "ip": "Enter IPv4 addresses separated by commas or newlines. Provide at least one address when automatic discovery is off."
+        }
+      }
+    },
+    "error": {
+      "invalid_ip": "Enter valid IPv4 addresses.",
+      "address_required": "Enter at least one device address when automatic discovery is off."
+    },
     "abort": {
-      "yaml_only": "This integration is configured in configuration.yaml."
+      "already_configured": "CozyLife local is already configured. Reconfigure the existing entry.",
+      "yaml_managed": "Settings are managed by configuration.yaml. Remove the integration section and restart Home Assistant to edit settings here."
     }
   }
 }

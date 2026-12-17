@@ -36,7 +36,7 @@ def get_sn() -> str:
     return str(int(round(time.time() * 1000)))
 
 
-_SUPPORTED_LANGUAGES = ('zh', 'en', 'es', 'pt', 'ja', 'ru', 'nl', 'ko', 'fr', 'de')
+SUPPORTED_LANGUAGES = ('zh', 'en', 'es', 'pt', 'ja', 'ru', 'nl', 'ko', 'fr', 'de')
 
 
 def _fetch_pid_list(lang: str) -> list | None:
@@ -81,7 +81,7 @@ INITIAL_RETRY_SECONDS = 60
 
 def product_language(lang: str) -> str:
     """Use the same supported language for storage and network requests."""
-    return lang if lang in _SUPPORTED_LANGUAGES else LANG
+    return lang if lang in SUPPORTED_LANGUAGES else LANG
 
 
 class ProductCache:

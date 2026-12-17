@@ -32,6 +32,8 @@ _LOGGER = logging.getLogger(__name__)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Import current YAML settings before Home Assistant loads config entries."""
     domain_config = config.get(DOMAIN)
+    # Entry source records its origin, not whether YAML still manages it.
+    hass.data[DOMAIN] = {"yaml_managed": domain_config is not None}
     if domain_config is None:
         return True
 
@@ -39,6 +41,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         'lang': domain_config.get('lang') or LANG,
         'ip': list(domain_config.get('ip') or []),
     }
+    if "auto_discovery" in domain_config:
+        entry_data["auto_discovery"] = domain_config["auto_discovery"]
     entries = hass.config_entries.async_entries(DOMAIN)
     if entries:
         hass.config_entries.async_update_entry(entries[0], data=entry_data)
@@ -179,7 +183,8 @@ def _discover_new_clients(
         with state['lock']:
             if state['stopped']:
                 return
-        _add_new_clients(state, [*get_ip(), *configured_ips])
+        discovered = get_ip() if state.get("auto_discovery", True) else []
+        _add_new_clients(state, [*discovered, *configured_ips])
 
 
 def _schedule_periodic_discovery(
@@ -267,6 +272,7 @@ async def async_setup_entry(
         'products': await _async_load_products(hass, entry.data.get('lang') or LANG),
         'ip': [],
         'known_ips': set(),
+        'auto_discovery': entry.data.get('auto_discovery', True),
         'tcp_client': [],
         'devices': {},
         'device_callbacks': [],

@@ -1,0 +1,37 @@
+{
+  "title": "CozyLife local",
+  "config": {
+    "step": {
+      "user": {
+        "title": "CozyLife local",
+        "data": {
+          "lang": "产品名称语言",
+          "auto_discovery": "自动发现局域网设备",
+          "ip": "手动指定设备地址"
+        },
+        "data_description": {
+          "ip": "请输入 Internet Protocol version 4（IPv4）地址，多个地址用逗号或换行分隔。关闭自动发现时至少填写一个地址。"
+        }
+      },
+      "reconfigure": {
+        "title": "CozyLife local",
+        "data": {
+          "lang": "产品名称语言",
+          "auto_discovery": "自动发现局域网设备",
+          "ip": "手动指定设备地址"
+        },
+        "data_description": {
+          "ip": "请输入 Internet Protocol version 4（IPv4）地址，多个地址用逗号或换行分隔。关闭自动发现时至少填写一个地址。"
+        }
+      }
+    },
+    "error": {
+      "invalid_ip": "请输入有效的 Internet Protocol version 4（IPv4）地址。",
+      "address_required": "关闭自动发现时，请至少填写一个设备地址。"
+    },
+    "abort": {
+      "already_configured": "CozyLife local 已配置，请在现有配置项中重新配置。",
+      "yaml_managed": "配置由 configuration.yaml 管理。移除对应配置并重启 Home Assistant 后，可在界面修改。"
+    }
+  }
+}

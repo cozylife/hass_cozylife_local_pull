@@ -13,12 +13,14 @@ from homeassistant import loader
 from homeassistant.config_entries import (
     ConfigEntries,
     SOURCE_IMPORT,
+    SOURCE_RECONFIGURE,
     SOURCE_USER,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.loader import DATA_COMPONENTS
 
 import custom_components.hass_cozylife_local_pull.config_flow as config_flow_module
+from custom_components.hass_cozylife_local_pull import async_setup
 from custom_components.hass_cozylife_local_pull.const import DOMAIN
 
 
@@ -32,7 +34,7 @@ STRINGS_PATH = (
 
 
 class ConfigFlowContractTest(unittest.TestCase):
-    """Define the integration's YAML-only config flow contract."""
+    """Define the integration's config flow contract."""
 
     def test_config_flow_class_exists(self) -> None:
         """The integration exposes a Home Assistant config flow handler."""
@@ -44,21 +46,22 @@ class ConfigFlowContractTest(unittest.TestCase):
         module = __import__(CONFIG_FLOW_MODULE, fromlist=["CozyLifeConfigFlow"])
         self.assertTrue(hasattr(module, "CozyLifeConfigFlow"))
 
-    def test_yaml_only_abort_has_user_facing_text(self) -> None:
-        """The manual configuration abort explains where configuration lives."""
-        self.assertTrue(STRINGS_PATH.exists())
-        if not STRINGS_PATH.exists():
-            return
-
-        strings = json.loads(STRINGS_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(
-            strings["config"]["abort"]["yaml_only"],
-            "This integration is configured in configuration.yaml.",
-        )
+    def test_form_translations_cover_add_edit_and_validation(self) -> None:
+        """Both forms share labels and explain the file configuration lock."""
+        for path in (
+            STRINGS_PATH,
+            *(STRINGS_PATH.parent / "translations").glob("*.json"),
+        ):
+            config = json.loads(path.read_text(encoding="utf-8"))["config"]
+            for step in ("user", "reconfigure"):
+                self.assertEqual(
+                    set(config["step"][step]["data"]), {"lang", "ip", "auto_discovery"}
+                )
+            self.assertIn("configuration.yaml", config["abort"]["yaml_managed"])
 
 
 class ConfigFlowBehaviorTest(unittest.IsolatedAsyncioTestCase):
-    """Verify YAML is the only source for the singleton config entry."""
+    """Verify file and user input share a single config entry."""
 
     async def asyncSetUp(self) -> None:
         """Create a real Home Assistant config flow manager without disk writes."""
@@ -68,9 +71,7 @@ class ConfigFlowBehaviorTest(unittest.IsolatedAsyncioTestCase):
         loader.async_setup(self.hass)
         self.entries = ConfigEntries(self.hass, {})
         self.hass.config_entries = self.entries
-        self.hass.data[DATA_COMPONENTS][f"{DOMAIN}.config_flow"] = (
-            config_flow_module
-        )
+        self.hass.data[DATA_COMPONENTS][f"{DOMAIN}.config_flow"] = config_flow_module
         self.setup_patch = patch.object(
             self.entries,
             "async_setup",
@@ -115,12 +116,60 @@ class ConfigFlowBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(duplicate_result["type"], "abort")
         self.assertEqual(duplicate_result["reason"], "already_configured")
 
-    async def test_user_step_directs_configuration_to_yaml(self) -> None:
-        """The integration does not expose a second configuration surface."""
-        result = await self.entries.flow.async_init(
-            DOMAIN,
-            context={"source": SOURCE_USER},
+    async def test_user_flow_validates_addresses_and_creates_single_entry(self):
+        """Require a source and persist de-duplicated manual addresses."""
+        flow = await self.entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
         )
+        self.assertEqual(flow["type"], "form")
+        for address, error in (
+            ("::1", "invalid_ip"),
+            ("192.0.2.300", "invalid_ip"),
+            ("", "address_required"),
+        ):
+            flow = await self.entries.flow.async_configure(
+                flow["flow_id"], {"lang": "zh", "ip": address, "auto_discovery": False}
+            )
+            self.assertEqual(flow["errors"], {"ip": error})
+        result = await self.entries.flow.async_configure(
+            flow["flow_id"],
+            {
+                "lang": "zh",
+                "ip": "192.0.2.10, 192.0.2.20\n192.0.2.10",
+                "auto_discovery": False,
+            },
+        )
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(
+            result["result"].data,
+            {"lang": "zh", "ip": ["192.0.2.10", "192.0.2.20"], "auto_discovery": False},
+        )
+        duplicate = await self.entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        self.assertEqual(duplicate["reason"], "already_configured")
 
-        self.assertEqual(result["type"], "abort")
-        self.assertEqual(result["reason"], "yaml_only")
+    async def test_yaml_priority_and_edit_after_removal(self):
+        """The current file decides editability even for a previously imported entry."""
+        created = await self.entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_IMPORT}, data={"lang": "en", "ip": []}
+        )
+        entry = created["result"]
+        context = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        data = {"lang": "zh", "ip": ["192.0.2.10"], "auto_discovery": False}
+        await async_setup(self.hass, {DOMAIN: data})
+        self.assertEqual(entry.data, data)
+        blocked = await self.entries.flow.async_init(DOMAIN, context=context.copy())
+        self.assertEqual(blocked["reason"], "yaml_managed")
+
+        await async_setup(self.hass, {})
+        form = await self.entries.flow.async_init(DOMAIN, context=context.copy())
+        self.assertEqual(form["step_id"], "reconfigure")
+        with patch.object(self.entries, "async_schedule_reload") as reload_entry:
+            result = await self.entries.flow.async_configure(
+                form["flow_id"], {"lang": "en", "auto_discovery": True}
+            )
+            reload_entry.assert_called_once_with(entry.entry_id)
+        self.assertEqual(result["reason"], "reconfigure_successful")
+        self.assertEqual(entry.data, {"lang": "en", "ip": [], "auto_discovery": True})
+        self.assertEqual(self.entries.async_entries(DOMAIN), [entry])

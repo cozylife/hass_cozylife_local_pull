@@ -53,6 +53,7 @@ class RecordingHomeAssistant:
     """Run tasks scheduled by integration-level YAML setup."""
 
     def __init__(self, entries=None) -> None:
+        self.data = {}
         self.config_entries = RecordingConfigEntries(entries)
         self.tasks = []
 
@@ -426,6 +427,15 @@ class ConfigEntryLifecycleTest(unittest.IsolatedAsyncioTestCase):
                 )
             ],
         )
+
+    async def test_manual_only_never_broadcasts(self) -> None:
+        """Manual addresses work across initial and scheduled discovery."""
+        self.entry.data["auto_discovery"] = False
+        self.assertTrue(await self.setup_entry())
+        self.assertEqual([client.ip for client in self.clients], ["192.0.2.20"])
+        with patch.object(integration, "get_ip") as broadcast:
+            await self.discovery_action(None)
+        broadcast.assert_not_called()
 
     async def test_periodic_discovery_adds_each_new_device_once(self) -> None:
         """Scheduled discovery uses the executor and deduplicates later rounds."""
