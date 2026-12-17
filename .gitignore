@@ -135,3 +135,9 @@ tmp_cache
 /homeassistant
 /.idea
 /__pycache__
+docs/*
+!docs/视频脚本.md
+
+# superpowers brainstorm companion
+.superpowers/
+docs

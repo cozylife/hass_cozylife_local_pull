@@ -1,3 +1,8 @@
+[English](README.md) | [中文](README-zh.md)
+
+> [!IMPORTANT]
+> 推荐使用 https://github.com/doit-open-org/hass_cozylife_with_cli
+
 # CozyLife & Home Assistant 
 
 CozyLife Assistant integration is developed for controlling CozyLife devices using local net, officially 
