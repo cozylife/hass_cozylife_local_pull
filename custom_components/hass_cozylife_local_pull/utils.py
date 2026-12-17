@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from collections.abc import Callable
 from concurrent.futures import Future
+from ipaddress import IPv4Address
 import json
 import threading
 import time
@@ -13,6 +14,17 @@ from .const import (
     SWITCH_TYPE_CODE,
 )
 _LOGGER = logging.getLogger(__name__)
+
+
+def manual_addresses(value: str | list[str] | None) -> list[str]:
+    """Normalize both form text and YAML addresses before starting any clients."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = value.replace(",", " ").split()
+    if not isinstance(value, list) or not all(isinstance(ip, str) for ip in value):
+        raise ValueError("Expected IPv4 addresses")
+    return list(dict.fromkeys(str(IPv4Address(ip.strip())) for ip in value))
 
 
 def masked_address(address: str) -> str:

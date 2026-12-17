@@ -247,6 +247,18 @@ class YamlConfigEntryImportTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(hass.tasks, [])
 
+    async def test_yaml_accepts_a_single_address_and_rejects_invalid_lists(self) -> None:
+        """Never turn a scalar manual address into individual connection targets."""
+        entry = SimpleNamespace()
+        hass = RecordingHomeAssistant([entry])
+        config = {"auto_discovery": False, "ip": "192.0.2.10"}
+        self.assertTrue(await integration.async_setup(hass, {DOMAIN: config}))
+        self.assertEqual(hass.config_entries.updated[0][1]["ip"], ["192.0.2.10"])
+        for invalid in ([""], ["192.0.2.1", None], ["192.0.2.999"], [1], "::1"):
+            config["ip"] = invalid
+            self.assertFalse(await integration.async_setup(hass, {DOMAIN: config}))
+        self.assertEqual(len(hass.config_entries.updated), 1)
+
     async def test_yaml_normalizes_discovery_and_requires_a_source(self) -> None:
         """Quoted booleans and environment variables must disable broadcasts too."""
         entry = SimpleNamespace()

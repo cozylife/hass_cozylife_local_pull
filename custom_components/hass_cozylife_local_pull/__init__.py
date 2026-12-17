@@ -23,7 +23,10 @@ from .const import (
 from .device import CozyLifeDevice, registered_devices, reported_versions
 from .udp_discover import get_ip
 from .tcp_client import tcp_client
-from .utils import Product, ProductCache, masked_address, masked_identifier, product_language
+from .utils import (
+    Product, ProductCache, manual_addresses, masked_address, masked_identifier,
+    product_language,
+)
 
 
 DISCOVERY_INTERVAL = timedelta(seconds=60)
@@ -39,9 +42,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         return True
 
     domain_config = config[DOMAIN] or {}
+    try:
+        addresses = manual_addresses(domain_config.get("ip"))
+    except ValueError:
+        _LOGGER.error("Invalid device address in configuration.yaml")
+        return False
     entry_data = {
         'lang': domain_config.get('lang') or LANG,
-        'ip': list(domain_config.get('ip') or []),
+        'ip': addresses,
     }
     if "auto_discovery" in domain_config:
         try:
@@ -296,7 +304,8 @@ async def async_setup_entry(
         if changes:
             registry.async_update_device(device.id, **changes)
 
-    configured_ips = tuple(entry.data.get('ip') or [])
+    # Older imports can contain non-string values. Keep valid targets editable.
+    configured_ips = tuple(ip for ip in entry.data.get("ip", []) if isinstance(ip, str))
     state = {
         'products': await _async_load_products(hass, entry.data.get('lang') or LANG),
         'ip': [],

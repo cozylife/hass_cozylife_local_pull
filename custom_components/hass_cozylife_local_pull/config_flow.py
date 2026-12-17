@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from ipaddress import IPv4Address
 from typing import Any
 
 from homeassistant import config_entries
@@ -11,7 +10,7 @@ from homeassistant.helpers.selector import TextSelector, TextSelectorConfig
 import voluptuous as vol
 
 from .const import DOMAIN, LANG
-from .utils import SUPPORTED_LANGUAGES, product_language
+from .utils import SUPPORTED_LANGUAGES, manual_addresses, product_language
 
 
 class CozyLifeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -56,13 +55,12 @@ class CozyLifeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         values = {
             "lang": product_language(current.get("lang", LANG)),
             "auto_discovery": current.get("auto_discovery", True),
-            "ip": "\n".join(current.get("ip", [])),
+            "ip": "\n".join(ip for ip in current.get("ip", []) if isinstance(ip, str)),
         }
         if user_input is not None:
             values.update(user_input)
-            addresses = user_input.get("ip", "").replace(",", " ").split()
             try:
-                ips = list(dict.fromkeys(str(IPv4Address(ip)) for ip in addresses))
+                ips = manual_addresses(user_input.get("ip"))
             except ValueError:
                 errors["ip"] = "invalid_ip"
             else:

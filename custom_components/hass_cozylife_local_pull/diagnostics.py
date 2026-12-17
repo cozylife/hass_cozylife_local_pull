@@ -18,7 +18,7 @@ async def async_get_config_entry_diagnostics(
     if not (state := getattr(entry, "runtime_data", None)):
         return {"runtime_available": False}
 
-    configured = set(entry.data.get("ip") or [])
+    configured = {ip for ip in entry.data.get("ip", []) if isinstance(ip, str)}
     with state["lock"]:
         discovery = state["auto_discovery"]
         discovered = state["discovered_ips"].copy()
