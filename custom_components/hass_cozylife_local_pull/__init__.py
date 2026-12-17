@@ -184,6 +184,8 @@ def _discover_new_clients(
             if state['stopped']:
                 return
         discovered = get_ip() if state.get("auto_discovery", True) else []
+        with state['lock']:
+            state['discovered_ips'] = set(discovered)
         _add_new_clients(state, [*discovered, *configured_ips])
 
 
@@ -273,6 +275,7 @@ async def async_setup_entry(
         'ip': [],
         'known_ips': set(),
         'auto_discovery': entry.data.get('auto_discovery', True),
+        'discovered_ips': set(),
         'tcp_client': [],
         'devices': {},
         'device_callbacks': [],

@@ -1311,6 +1311,27 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
         self.assertTrue(caller_errors.empty())
         self.assertEqual(len(created_threads), 1)
 
+    def test_diagnostics_distinguish_connection_handshake_and_product_failures(self) -> None:
+        """Keep the failed operation visible between connection attempts."""
+        for response, expected in (
+            (None, "connect_failed"),
+            (b"{}\r\n", "handshake_failed"),
+            (_valid_device_information_response("1000", pid="unknown-product"), "product_match_failed"),
+        ):
+            with self.subTest(expected=expected):
+                client = _make_client(None)
+                client._stop_event = Mock()
+                client._stop_event.is_set.return_value = False
+                client._stop_event.wait.return_value = True
+                with (
+                    patch("custom_components.hass_cozylife_local_pull.tcp_client.threading.Thread", ImmediateThread),
+                    patch("custom_components.hass_cozylife_local_pull.tcp_client.socket.socket",
+                          side_effect=[CandidateSocket(response) if response else OSError()]),
+                    patch("custom_components.hass_cozylife_local_pull.tcp_client.get_sn", return_value="1000"),
+                ):
+                    client._reconnect()
+                self.assertEqual(client.connection_stage, expected)
+
     def test_reconnect_retries_after_invalid_device_information(self) -> None:
         """An invalid handshake closes its socket and keeps recovery active."""
         invalid_socket = CandidateSocket(b"{}\r\n")
@@ -1338,6 +1359,7 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
 
         self.assertEqual(socket_factory.call_count, 2)
         self.assertTrue(invalid_socket.closed)
+        self.assertEqual(client.connection_stage, "ready")
         self.assertIs(client._connect, valid_socket)
         stop_event.wait.assert_called_once_with(60)
         sleep.assert_not_called()

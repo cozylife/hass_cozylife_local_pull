@@ -45,7 +45,7 @@ class tcp_client(object):
     _port = 5555
     _connect = socket
     
-    _device_id = str
+    _device_id = ""
     # _device_key = str
     product: Product
     _last_sequence_number: Optional[int] = None
@@ -55,6 +55,7 @@ class tcp_client(object):
     ) -> None:
         """Resolve metadata through the config entry on every handshake."""
         self._ip = ip
+        self.connection_stage = "connect"
         self.sw_version: str | None = None
         self.hw_version: str | None = None
         self._lookup_product = lookup_product
@@ -426,6 +427,7 @@ class tcp_client(object):
                 while not self._stop_event.is_set():
                     retry_error = None
                     publish_ready = False
+                    self.connection_stage = "connect"
                     with self._connect_phase_lock:
                         s = None
                         try:
@@ -439,6 +441,7 @@ class tcp_client(object):
                                 s.settimeout(RESPONSE_TIMEOUT_SECONDS)
                                 self._connecting_socket = s
                             s.connect((self._ip, self._port))
+                            self.connection_stage = "handshake"
                             with self._io_lock:
                                 self._close_connection()
                                 with self._lifecycle_lock:
@@ -461,8 +464,11 @@ class tcp_client(object):
                             with self._lifecycle_lock:
                                 if self._reconnect_thread is thread:
                                     self._reconnect_thread = None
+                            self.connection_stage = "ready"
                             publish_ready = True
                         except Exception as err:
+                            # Keep only the failed stage, never raw network errors.
+                            self.connection_stage += "_failed"
                             with self._io_lock:
                                 with self._lifecycle_lock:
                                     if self._connecting_socket is s:
@@ -652,6 +658,7 @@ class tcp_client(object):
             return False
 
         product_label = masked_identifier(product_id)
+        self.connection_stage = "product_match"
         product = self._lookup_product(device_id, product_id)
         if product is None:
             _LOGGER.info(
