@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.typing import Undefined
 
 import custom_components.hass_cozylife_local_pull as integration
 from custom_components.hass_cozylife_local_pull import light as light_platform
@@ -211,6 +212,19 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
         remove_callback()
         self.assertEqual(second_client.state_callbacks, [])
         self.assertIsNone(device.replace_client(second_client))
+
+    def test_device_info_includes_only_reported_versions(self) -> None:
+        """Optional handshake fields must not change registry identity."""
+        client = RecordingClient()
+        client.sw_version, client.hw_version = "1.2.3", "0.0.4"
+        device = CozyLifeDevice(client)
+        self.assertEqual(device.device_info.sw_version, "1.2.3")
+        self.assertEqual(device.device_info.hw_version, "0.0.4")
+        self.assertEqual(device.device_info.identifiers, {(DOMAIN, client.device_id)})
+        client.sw_version, client.hw_version = 123, " "
+        device = CozyLifeDevice(client)
+        self.assertIs(device.device_info.sw_version, Undefined)
+        self.assertIs(device.device_info.hw_version, Undefined)
 
     def test_device_info_groups_entities_by_physical_device(self) -> None:
         """The device publishes stable metadata for Home Assistant grouping."""

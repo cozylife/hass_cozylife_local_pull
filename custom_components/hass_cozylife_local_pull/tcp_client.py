@@ -55,6 +55,8 @@ class tcp_client(object):
     ) -> None:
         """Resolve metadata through the config entry on every handshake."""
         self._ip = ip
+        self.sw_version: str | None = None
+        self.hw_version: str | None = None
         self._lookup_product = lookup_product
         self._connect = None  # Initialize _connect as None
         self._connecting_socket = None
@@ -660,6 +662,8 @@ class tcp_client(object):
 
         self._device_id = device_id
         self.product = product
+        self.sw_version = message.get('sv')
+        self.hw_version = message.get('hv')
 
         for response in pending_states:
             self._queue_state_response(response)

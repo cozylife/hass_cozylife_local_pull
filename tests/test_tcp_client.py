@@ -1213,6 +1213,20 @@ class TransmissionControlProtocolFailureTest(unittest.TestCase):
 
                 get_metadata.assert_not_called()
 
+    def test_versions_are_read_only_from_accepted_device_info(self) -> None:
+        """An unmapped handshake must not replace the trusted version strings."""
+        frame = json.loads(_valid_device_information_response("1000"))
+        frame["msg"].update(sv="1.2.3", hv="0.0.4")
+        client = _make_client(CandidateSocket((json.dumps(frame) + "\r\n").encode()))
+        with patch("custom_components.hass_cozylife_local_pull.tcp_client.get_sn",
+                   return_value="1000"):
+            self.assertTrue(client._device_info())
+            self.assertEqual((client.sw_version, client.hw_version), ("1.2.3", "0.0.4"))
+            frame["msg"].update(pid="unknown-product", sv="invalid", hv="invalid")
+            client._connect = CandidateSocket((json.dumps(frame) + "\r\n").encode())
+            self.assertFalse(client._device_info())
+            self.assertEqual((client.sw_version, client.hw_version), ("1.2.3", "0.0.4"))
+
     def test_device_info_looks_up_validated_identifiers(self) -> None:
         """Resolve both device and product identifiers from the handshake."""
         client = _make_client(

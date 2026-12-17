@@ -41,12 +41,19 @@ class CozyLifeDevice:
         # until a new config entry load rebuilds the device from the catalog.
         self.product: Product = deepcopy(client.product)
         self._state_subscriptions: list[_StateSubscription] = []
+        # Omitting an unreported version preserves existing registry metadata.
+        versions = {
+            field: value.strip()
+            for field in ("sw_version", "hw_version")
+            if isinstance(value := getattr(client, field, None), str) and value.strip()
+        }
         self._device_info = DeviceInfo(
             identifiers={(DOMAIN, client.device_id)},
             manufacturer="CozyLife",
             model=self.device_model_name,
             name=f"{self.device_model_name} {client.device_id[-4:]}",
             serial_number=client.device_id,
+            **versions,
         )
 
     @property
