@@ -437,9 +437,10 @@ class DevicePlatformRegistrationTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(len(entities), 1)
                 self.assertIsInstance(entities[0], entity_type)
-                self.assertEqual(entities[0].device_info["identifiers"], {
-                    (DOMAIN, "device-192.0.2.10")
-                })
+                self.assertEqual(
+                    entities[0].device_info.identifiers,
+                    {(DOMAIN, "device-192.0.2.10")},
+                )
 
     async def test_loaded_platform_receives_device_registered_later(self) -> None:
         """A configured address that comes online later still creates an entity."""

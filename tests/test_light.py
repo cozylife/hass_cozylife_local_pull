@@ -777,8 +777,8 @@ class LightPollingConcurrencyTest(unittest.IsolatedAsyncioTestCase):
             "custom_components.hass_cozylife_local_pull.light"
         )
         cases = (
-            {"1": 255, "3": 300, "4": 400, "5": 65535, "6": 65535},
-            {"1": 255, "3": 65535, "4": 400, "5": 240, "6": 750},
+            {"1": 0, "3": 300, "4": 400, "5": 65535, "6": 65535},
+            {"1": 0, "3": 65535, "4": 400, "5": 240, "6": 750},
         )
 
         for initial_state in cases:
@@ -791,10 +791,12 @@ class LightPollingConcurrencyTest(unittest.IsolatedAsyncioTestCase):
                 await entity.async_added_to_hass()
                 try:
                     client.state = {"1": 255}
-                    await entity.async_update()
+                    with patch.object(entity, "async_write_ha_state") as write_state:
+                        await entity.async_update()
 
-                    expected_state = initial_state.copy()
-                    self.assertEqual(entity._state, expected_state)
+                    write_state.assert_called_once_with()
+                    self.assertTrue(entity.is_on)
+                    self.assertEqual(entity._state, {**initial_state, "1": 255})
                     self.assertEqual(entity.brightness, 101)
                 finally:
                     await entity.async_will_remove_from_hass()

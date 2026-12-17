@@ -483,10 +483,13 @@ class EntityAvailabilityTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(entity.available)
 
                 client._control_result = True
-                await getattr(entity, command_name)()
+                with patch.object(entity, "async_write_ha_state") as write_state:
+                    await getattr(entity, command_name)()
 
                 self.assertTrue(entity.available)
+                self.assertEqual(entity.is_on, command_name == "async_turn_on")
                 self.assertEqual(client.query_count, 1)
+                write_state.assert_called_once_with()
 
 
 class SwitchActiveReportTest(unittest.IsolatedAsyncioTestCase):

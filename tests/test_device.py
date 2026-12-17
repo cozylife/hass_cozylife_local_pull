@@ -231,7 +231,7 @@ class CozyLifeDeviceContractTest(unittest.TestCase):
         device = CozyLifeDevice(RecordingClient())
 
         self.assertEqual(
-            device.device_info,
+            device.device_info.as_dict(),
             {
                 "identifiers": {(DOMAIN, "device-1234")},
                 "manufacturer": "CozyLife",
