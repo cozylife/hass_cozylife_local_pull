@@ -1,4 +1,4 @@
-[English](README.md) | [中文](README-zh.md)
+[English](README.md) | [中文](README-zh.md) | [Español](README-es.md)
 
 > [!IMPORTANT]
 > The CozyLife team recommends [hass_cozylife_with_cli](https://github.com/doit-open-org/hass_cozylife_with_cli).
